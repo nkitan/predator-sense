@@ -1,0 +1,32 @@
+# Python byte code and virtual environments
+__pycache__/
+*.py[cod]
+*.class
+.venv/
+venv/
+ENV/
+env/
+
+# Operating System temporary files
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.BIN/
+.DS_Store
+
+# IDE and Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Log files and traces
+*.log
+*.pcap
+*.pcapng
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
