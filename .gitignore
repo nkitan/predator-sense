@@ -1,3 +1,10 @@
+# Vendor binaries and extracted dumps
+binaries/
+*.dll
+*.exe
+*.inf
+*.cat
+
 # Python byte code and virtual environments
 __pycache__/
 *.py[cod]
