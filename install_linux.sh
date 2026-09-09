@@ -8,12 +8,15 @@ echo
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# 1. Check Python 3
-if ! command -v python3 &>/dev/null; then
-    echo "[!] Python 3 is not installed. Please install python3 first."
+# 1. Check Python 3 / uv
+if command -v uv &>/dev/null; then
+    echo "[+] uv detected: $(uv --version)"
+elif command -v python3 &>/dev/null; then
+    echo "[+] Python detected: $(python3 --version)"
+else
+    echo "[!] Neither uv nor Python 3 is installed. Please install uv or python3 first."
     exit 1
 fi
-echo "[+] Python detected: $(python3 --version)"
 
 # 2. Install Dependencies
 echo "[*] Checking and installing hidapi dependency..."
@@ -28,9 +31,17 @@ elif command -v pacman &>/dev/null; then
     sudo pacman -S --noconfirm hidapi python-pip
 fi
 
-# Install Python hidapi library
-pip3 install -r "/requirements.txt" --quiet --user || pip3 install hidapi --break-system-packages --quiet --user || true
-echo "[+] Python hidapi configured."
+# Install Python package and dependencies
+if command -v uv &>/dev/null; then
+    echo "[*] Installing project and dependencies with uv..."
+    uv tool install --editable "$SCRIPT_DIR" --force
+    echo "[+] Package and dependencies installed via uv tool."
+    LAUNCH_CMD="$HOME/.local/bin/predator-lights"
+else
+    pip3 install -r "$SCRIPT_DIR/requirements.txt" --quiet --user || pip3 install -r "$SCRIPT_DIR/requirements.txt" --break-system-packages --quiet --user || pip3 install hidapi --break-system-packages --quiet --user || true
+    echo "[+] Python hidapi configured."
+    LAUNCH_CMD="python3 $SCRIPT_DIR/predator_ctl.py"
+fi
 
 # 3. Configure udev rules for unprivileged access
 UDEV_RULE_FILE="/etc/udev/rules.d/99-acer-predator-lighting.rules"
@@ -51,8 +62,12 @@ sudo udevadm trigger
 echo "[+] Udev rules applied successfully."
 
 # 4. Create symlink in /usr/local/bin
-chmod +x "$SCRIPT_DIR/predator_ctl.py"
-sudo ln -sf "$SCRIPT_DIR/predator_ctl.py" /usr/local/bin/predator-lights
+if command -v uv &>/dev/null && [ -f "$HOME/.local/bin/predator-lights" ]; then
+    sudo ln -sf "$HOME/.local/bin/predator-lights" /usr/local/bin/predator-lights
+else
+    chmod +x "$SCRIPT_DIR/predator_ctl.py"
+    sudo ln -sf "$SCRIPT_DIR/predator_ctl.py" /usr/local/bin/predator-lights
+fi
 echo "[+] Global command created: 'predator-lights'"
 echo
 
@@ -63,4 +78,5 @@ echo "============================================================"
 echo
 
 # 5. Launch interactive menu
-python3 "$SCRIPT_DIR/predator_ctl.py" -i
+$LAUNCH_CMD -i
+
