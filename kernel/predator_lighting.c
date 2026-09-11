@@ -102,12 +102,22 @@ static ssize_t lightbar_store(struct device *dev, struct device_attribute *attr,
 	u32 colors[7];
 	unsigned int brightness, i;
 	char extra;
-	int ret;
+	int ret, n;
 
-	if (sscanf(buf, "%u %x %x %x %x %x %x %x %c", &brightness,
+	n = sscanf(buf, "%u %x %x %x %x %x %x %x %c", &brightness,
 		   &colors[0], &colors[1], &colors[2], &colors[3], &colors[4],
-		   &colors[5], &colors[6], &extra) != 8 || brightness > 10)
-		return -EINVAL;
+		   &colors[5], &colors[6], &extra);
+	if (n == 8) {
+		if (brightness > 10)
+			return -EINVAL;
+	} else {
+		n = sscanf(buf, "%x %x %x %x %x %x %x %c",
+			   &colors[0], &colors[1], &colors[2], &colors[3],
+			   &colors[4], &colors[5], &colors[6], &extra);
+		if (n != 7)
+			return -EINVAL;
+		brightness = current_lightbar_brightness;
+	}
 	for (i = 0; i < 7; i++)
 		if (colors[i] > 0xffffff)
 			return -EINVAL;
@@ -149,10 +159,19 @@ static ssize_t lightbar_mode_store(struct device *dev, struct device_attribute *
 {
 	unsigned int mode, speed, brightness;
 	char extra;
-	int ret;
+	int ret, n;
 
-	if (sscanf(buf, "%u %u %u %c", &mode, &speed, &brightness, &extra) != 3 ||
-	    mode > 4 || speed < 1 || speed > 9 || brightness > 10)
+	n = sscanf(buf, "%u %u %u %c", &mode, &speed, &brightness, &extra);
+	if (n == 3) {
+		if (brightness > 10)
+			return -EINVAL;
+	} else {
+		n = sscanf(buf, "%u %u %c", &mode, &speed, &extra);
+		if (n != 2)
+			return -EINVAL;
+		brightness = current_lightbar_brightness;
+	}
+	if (mode > 4 || speed < 1 || speed > 9)
 		return -EINVAL;
 	mutex_lock(&lighting_lock);
 	ret = set_rear_enabled(NULL);
@@ -179,11 +198,18 @@ static ssize_t base_logo_store(struct device *dev, struct device_attribute *attr
 	unsigned int brightness, color;
 	u8 input[8], behavior[8] = { 1, 0, 1, 0, 0, 0, 0, 0 };
 	char extra;
-	int ret;
+	int ret, n;
 
-	if (sscanf(buf, "%u %x %c", &brightness, &color, &extra) != 2 ||
-	    brightness > 10 || color > 0xffffff)
-		return -EINVAL;
+	n = sscanf(buf, "%u %x %c", &brightness, &color, &extra);
+	if (n == 2) {
+		if (brightness > 10 || color > 0xffffff)
+			return -EINVAL;
+	} else {
+		n = sscanf(buf, "%x %c", &color, &extra);
+		if (n != 1 || color > 0xffffff)
+			return -EINVAL;
+		brightness = current_base_logo_brightness;
+	}
 	memset(input, 0, sizeof(input));
 	input[0] = 1;
 	input[1] = (u8)((color >> 16) & 0xff); /* Red */

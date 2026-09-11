@@ -604,16 +604,13 @@ class PredatorLighting:
             config = Path(os.environ.get('APPDATA', config))
         self.state_path = Path(state_path) if state_path else config / 'predator-lights' / 'settings.json'
         self.brightness = 9
-        try:
-            saved = json.loads(self.state_path.read_text())
-            value = saved['brightness']
-            if type(value) is int and 0 <= value <= 10:
-                self.brightness = value
-        except FileNotFoundError:
-            pass
-        except (ValueError, KeyError, TypeError):
-            print('[!] Invalid saved brightness; using 9.')
-        self._brightness(brightness)
+        self.keyboard_brightness = None
+        self.lightbar_brightness = None
+        self.cover_logo_brightness = None
+        self.base_logo_brightness = None
+        self._load_state()
+        if brightness is not None:
+            self._brightness(brightness)
         self.orgb = OpenRGBBackend()
         self.backend = HIDBackend()
         if self.orgb.is_available():
@@ -621,25 +618,91 @@ class PredatorLighting:
         else:
             print(f'[*] Active Backend: Direct HID ({self.backend._mode})')
 
+    def _load_state(self):
+        try:
+            saved = json.loads(self.state_path.read_text())
+            if isinstance(saved, dict):
+                value = saved.get('brightness')
+                if type(value) is int and 0 <= value <= 10:
+                    self.brightness = value
+                for dev in ('keyboard', 'lightbar', 'cover_logo', 'base_logo'):
+                    val = saved.get(f'{dev}_brightness')
+                    if type(val) is int and 0 <= val <= 10:
+                        setattr(self, f'{dev}_brightness', val)
+        except FileNotFoundError:
+            pass
+        except (ValueError, KeyError, TypeError):
+            print('[!] Invalid saved brightness; using 9.')
+
+    def _save_state(self):
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            'brightness': self.brightness,
+            'keyboard_brightness': self.keyboard_brightness if self.keyboard_brightness is not None else self.brightness,
+            'lightbar_brightness': self.lightbar_brightness if self.lightbar_brightness is not None else self.brightness,
+            'cover_logo_brightness': self.cover_logo_brightness if self.cover_logo_brightness is not None else self.brightness,
+            'base_logo_brightness': self.base_logo_brightness if self.base_logo_brightness is not None else self.brightness,
+        }
+        with tempfile.NamedTemporaryFile(mode='w', dir=self.state_path.parent, delete=False) as f:
+            json.dump(data, f)
+        try:
+            os.replace(f.name, self.state_path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
     def _brightness(self, value=None):
         if value is not None:
             if type(value) is not int or not 0 <= value <= 10:
                 raise ValueError('Brightness must be an integer from 0 to 10')
-            self.state_path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode='w', dir=self.state_path.parent, delete=False) as f:
-                json.dump({'brightness': value}, f)
-            try:
-                os.replace(f.name, self.state_path)
-            finally:
-                Path(f.name).unlink(missing_ok=True)
             self.brightness = value
+            self.keyboard_brightness = value
+            self.lightbar_brightness = value
+            self.cover_logo_brightness = value
+            self.base_logo_brightness = value
+            self._save_state()
         return self.brightness
+
+    def get_device_brightness(self, device: str) -> int:
+        if device == 'lightbar':
+            if self.lightbar_brightness is not None:
+                return self.lightbar_brightness
+            sys_b = self._read_sysfs_first_int(SYSFS_LIGHTBAR)
+            if sys_b is not None:
+                return sys_b
+        elif device == 'base_logo':
+            if self.base_logo_brightness is not None:
+                return self.base_logo_brightness
+            sys_b = self._read_sysfs_first_int(SYSFS_BASE_LOGO)
+            if sys_b is not None:
+                return sys_b
+        elif device == 'keyboard':
+            if self.keyboard_brightness is not None:
+                return self.keyboard_brightness
+        elif device == 'cover_logo':
+            if self.cover_logo_brightness is not None:
+                return self.cover_logo_brightness
+        return self.brightness
+
+    @staticmethod
+    def _read_sysfs_first_int(path: Path) -> Optional[int]:
+        try:
+            if path.exists():
+                text = path.read_text().strip()
+                if text:
+                    first = text.split()[0]
+                    if first.isdigit():
+                        val = int(first)
+                        if 0 <= val <= 10:
+                            return val
+        except Exception:
+            pass
+        return None
 
     # =========================================================================
     # REAR LIGHTBAR (7 ZONES)
     # =========================================================================
 
-    def set_lightbar_7zones(self, zones: List[Tuple[int, int, int]]):
+    def set_lightbar_7zones(self, zones: List[Tuple[int, int, int]], brightness: Optional[int] = None):
         """
         Sets all 7 physical zones of the rear lightbar from left to right:
         Z1 (Far Left), Z2 (Mid-Left Outer), Z3 (Mid-Left Inner),
@@ -653,16 +716,25 @@ class PredatorLighting:
             else:
                 raise ValueError("Expected 7 RGB tuples for rear lightbar (or 1 for uniform, 4 for quad-split)")
 
+        if brightness is not None:
+            if type(brightness) is not int or not 0 <= brightness <= 10:
+                raise ValueError('Brightness must be an integer from 0 to 10')
+            self.lightbar_brightness = brightness
+            self._save_state()
+            active_b = brightness
+        else:
+            active_b = self.get_device_brightness('lightbar')
+
         if self.orgb.is_available() and 'lightbar' in self.orgb.devices:
             if len(set(zones)) == 1:
-                self.orgb.set_device_static('lightbar', *zones[0], self.brightness)
+                self.orgb.set_device_static('lightbar', *zones[0], active_b)
             else:
-                self.orgb.set_device_leds('lightbar', zones, self.brightness)
+                self.orgb.set_device_leds('lightbar', zones, active_b)
             print(f"[+] Rear Lightbar set across all 7 zones via OpenRGB: {zones}")
             return True
 
         if SYSFS_LIGHTBAR.exists():
-            payload = f"{self.brightness} " + " ".join(f"{r:02x}{g:02x}{b:02x}" for r, g, b in zones)
+            payload = f"{active_b} " + " ".join(f"{r:02x}{g:02x}{b:02x}" for r, g, b in zones)
             try:
                 SYSFS_LIGHTBAR.write_text(payload + "\n")
                 print(f"[+] Rear Lightbar set across all 7 zones via EC (predator-lighting): {zones}")
@@ -696,21 +768,29 @@ class PredatorLighting:
         finally:
             dev.close()
 
-    def set_lightbar_uniform(self, r: int, g: int, b: int):
+    def set_lightbar_uniform(self, r: int, g: int, b: int, brightness: Optional[int] = None):
         """Sets all 7 zones of the rear lightbar to the same color."""
-        return self.set_lightbar_7zones([(r, g, b)] * 7)
+        return self.set_lightbar_7zones([(r, g, b)] * 7, brightness=brightness)
 
     def set_lightbar_mode(self, mode_name: str, speed: int = 5, brightness: Optional[int] = None):
-        brightness = self._brightness(brightness)
         """Sets built-in dynamic effect across the rear lightbar."""
+        if brightness is not None:
+            if type(brightness) is not int or not 0 <= brightness <= 10:
+                raise ValueError('Brightness must be an integer from 0 to 10')
+            self.lightbar_brightness = brightness
+            self._save_state()
+            active_b = brightness
+        else:
+            active_b = self.get_device_brightness('lightbar')
+
         if self.orgb.is_available() and 'lightbar' in self.orgb.devices:
-            if self.orgb.set_device_mode('lightbar', mode_name, speed, brightness):
+            if self.orgb.set_device_mode('lightbar', mode_name, speed, active_b):
                 print(f"[+] Rear Lightbar mode set to '{mode_name}' via OpenRGB")
                 return True
 
         mode_id = EC_LIGHTBAR_MODES.get(mode_name.lower())
         if mode_id is not None and SYSFS_LIGHTBAR_MODE.exists():
-            payload = f"{mode_id} {speed} {brightness}"
+            payload = f"{mode_id} {speed} {active_b}"
             try:
                 SYSFS_LIGHTBAR_MODE.write_text(payload + "\n")
                 print(f"[+] Rear Lightbar effect mode set to '{mode_name}' via EC (predator-lighting)")
@@ -732,7 +812,7 @@ class PredatorLighting:
             dev.write(bytes(init_pkt))
             time.sleep(0.01)
 
-            dev.send_feature(make_9byte_report([0x08, 0x00, 0x02, 0x05, speed, brightness, 0x01]))
+            dev.send_feature(make_9byte_report([0x08, 0x00, 0x02, 0x05, speed, active_b, 0x01]))
             time.sleep(0.02)
             dev.send_feature(make_9byte_report([0x14, 0x00, mode_id, 0x01, 0x00, 0x00, 0x00]))
             print(f"[+] Rear Lightbar effect mode set to '{mode_name}' (ID: {hex(mode_id)})")
@@ -744,7 +824,7 @@ class PredatorLighting:
     # REAR COVER LOGO (3 ZONES) (Darfon: 0x0D62:0xBA51)
     # =========================================================================
 
-    def set_cover_logo_3zones(self, zones: List[Tuple[int, int, int]]):
+    def set_cover_logo_3zones(self, zones: List[Tuple[int, int, int]], brightness: Optional[int] = None):
         """
         Sets the 3 physical zones of the rear Acer Predator cover logo:
         Zone 1: Left Wing / Horn
@@ -757,11 +837,20 @@ class PredatorLighting:
             else:
                 raise ValueError("Expected 3 RGB tuples for Cover Logo (or 1 for uniform)")
 
+        if brightness is not None:
+            if type(brightness) is not int or not 0 <= brightness <= 10:
+                raise ValueError('Brightness must be an integer from 0 to 10')
+            self.cover_logo_brightness = brightness
+            self._save_state()
+            active_b = brightness
+        else:
+            active_b = self.get_device_brightness('cover_logo')
+
         if self.orgb.is_available() and 'cover_logo' in self.orgb.devices:
             if len(set(zones)) == 1:
-                self.orgb.set_device_static('cover_logo', *zones[0], self.brightness)
+                self.orgb.set_device_static('cover_logo', *zones[0], active_b)
             else:
-                self.orgb.set_device_leds('cover_logo', zones, self.brightness)
+                self.orgb.set_device_leds('cover_logo', zones, active_b)
             print(f"[+] Cover Logo set across all 3 zones via OpenRGB: {zones}")
             return True
 
@@ -789,15 +878,23 @@ class PredatorLighting:
         finally:
             dev.close()
 
-    def set_cover_logo_uniform(self, r: int, g: int, b: int):
+    def set_cover_logo_uniform(self, r: int, g: int, b: int, brightness: Optional[int] = None):
         """Sets all 3 zones of the Cover Logo to the same color."""
-        return self.set_cover_logo_3zones([(r, g, b)] * 3)
+        return self.set_cover_logo_3zones([(r, g, b)] * 3, brightness=brightness)
 
     def set_cover_logo_mode(self, mode_name: str, speed: int = 5, brightness: Optional[int] = None):
-        brightness = self._brightness(brightness)
         """Sets built-in dynamic effect for the Cover Logo."""
+        if brightness is not None:
+            if type(brightness) is not int or not 0 <= brightness <= 10:
+                raise ValueError('Brightness must be an integer from 0 to 10')
+            self.cover_logo_brightness = brightness
+            self._save_state()
+            active_b = brightness
+        else:
+            active_b = self.get_device_brightness('cover_logo')
+
         if self.orgb.is_available() and 'cover_logo' in self.orgb.devices:
-            if self.orgb.set_device_mode('cover_logo', mode_name, speed, brightness):
+            if self.orgb.set_device_mode('cover_logo', mode_name, speed, active_b):
                 print(f"[+] Cover Logo mode set to '{mode_name}' via OpenRGB")
                 return True
 
@@ -813,9 +910,9 @@ class PredatorLighting:
             dev.write(bytes(init_pkt))
             time.sleep(0.01)
 
-            dev.send_feature(make_9byte_report([0x08, 0x00, 0x02, 0x05, speed, brightness, 0x01]))
+            dev.send_feature(make_9byte_report([0x08, 0x00, 0x02, 0x05, speed, active_b, 0x01]))
             time.sleep(0.02)
-            dev.send_feature(make_9byte_report([0x14, 0x00, 0x05, mode_id, speed, brightness, 0x00]))
+            dev.send_feature(make_9byte_report([0x14, 0x00, 0x05, mode_id, speed, active_b, 0x00]))
             print(f"[+] Cover Logo effect mode set to '{mode_name}' (ID: {hex(mode_id)})")
             return True
         finally:
@@ -825,15 +922,24 @@ class PredatorLighting:
     # BASE LOGO (1 COLOR) (Darfon: 0x0D62:0xBA51)
     # =========================================================================
 
-    def set_base_logo(self, r: int, g: int, b: int):
+    def set_base_logo(self, r: int, g: int, b: int, brightness: Optional[int] = None):
         """Sets the single-color Base Logo on the laptop chassis."""
+        if brightness is not None:
+            if type(brightness) is not int or not 0 <= brightness <= 10:
+                raise ValueError('Brightness must be an integer from 0 to 10')
+            self.base_logo_brightness = brightness
+            self._save_state()
+            active_b = brightness
+        else:
+            active_b = self.get_device_brightness('base_logo')
+
         if self.orgb.is_available() and 'base_logo' in self.orgb.devices:
-            self.orgb.set_device_static('base_logo', r, g, b, self.brightness)
+            self.orgb.set_device_static('base_logo', r, g, b, active_b)
             print(f"[+] Base Logo set to RGB({r}, {g}, {b}) via OpenRGB")
             return True
 
         if SYSFS_BASE_LOGO.exists():
-            payload = f"{self.brightness} {r:02x}{g:02x}{b:02x}"
+            payload = f"{active_b} {r:02x}{g:02x}{b:02x}"
             try:
                 SYSFS_BASE_LOGO.write_text(payload + "\n")
                 print(f"[+] Base Logo set to RGB({r}, {g}, {b}) via EC (predator-lighting)")
@@ -864,11 +970,12 @@ class PredatorLighting:
     # KEYBOARD & MAGKEY 3.0 (Sunrex: 0x05AF:0x666A)
     # =========================================================================
 
-    def _stream_keyboard_matrix(self, dev, matrix_504bytes: bytearray, is_mag: bool = False):
+    def _stream_keyboard_matrix(self, dev, matrix_504bytes: bytearray, is_mag: bool = False, brightness: Optional[int] = None):
         """
         Streams 504-byte RGB matrix to Sunrex MCU via 8x 65-byte interrupt OUT reports.
-        Preceded by preamble 0x12 (or 0x13 for MagKey) and closed with commit report 0x08 0x02 0x33 0x05.
+        Preceded by preamble 0x12 (or 0x13 for MagKey) and closed with commit report 0x08 0x02 0x33.
         """
+        active_b = brightness if brightness is not None else self.get_device_brightness('keyboard')
         # 1. Preamble feature report
         pre_opcode = 0x13 if is_mag else 0x12
         pre = [pre_opcode, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00]
@@ -884,18 +991,26 @@ class PredatorLighting:
             time.sleep(0.002)
 
         # 3. Commit feature report
-        commit = [0x08, 0x02, 0x33, 10 - self.brightness, 0x00, 0x08, 0x01]
+        commit = [0x08, 0x02, 0x33, 10 - active_b, 0x00, 0x08, 0x01]
         dev.send_feature(make_9byte_report(commit))
 
     def set_keyboard_static(self, r: int, g: int, b: int, brightness: Optional[int] = None):
-        brightness = self._brightness(brightness)
         """Sets the entire keyboard to a static color.
 
-        brightness: 0 (off) to 10 (max). Default 9 = near-max.
-        Internally inverted: b_inv=0 means max brightness, b_inv=9 means min.
+        brightness: 0 (off) to 10 (max).
+        If omitted, the current keyboard brightness is preserved.
         """
+        if brightness is not None:
+            if type(brightness) is not int or not 0 <= brightness <= 10:
+                raise ValueError('Brightness must be an integer from 0 to 10')
+            self.keyboard_brightness = brightness
+            self._save_state()
+            active_b = brightness
+        else:
+            active_b = self.get_device_brightness('keyboard')
+
         if self.orgb.is_available() and 'keyboard' in self.orgb.devices:
-            return self.orgb.set_device_static('keyboard', r, g, b, brightness)
+            return self.orgb.set_device_static('keyboard', r, g, b, active_b)
 
         dev = self.backend.open_device(KEYBOARD_VID, KEYBOARD_PID, interface_num=KEYBOARD_INTERFACE, usage_page=KEYBOARD_USAGE_PAGE)
         if not dev:
@@ -903,7 +1018,7 @@ class PredatorLighting:
             return False
         try:
             # b_inv: brightness 10 (max) -> 0x00, brightness 9 -> 0x01, ... 1 -> 0x09, 0 -> 0x0A
-            b_inv = max(0, min(10, 10 - brightness))
+            b_inv = max(0, min(10, 10 - active_b))
             # 1. Unlock / latch report (0xB1)
             dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
             # 2. Config report (0x08, 0x02, 0x00) — enter configuration mode
@@ -914,20 +1029,28 @@ class PredatorLighting:
             dev.send_feature(make_9byte_report([0x14, 0x00, 0x00, r, g, b, 0x00]))
             # 5. Commit / latch (0xB1) — saves static mode into firmware non-volatile memory
             dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
-            # NOTE: Do NOT call _stream_keyboard_matrix here.
-            # That sends opcode 0x33 (Custom Matrix Streaming Mode) which overrides
-            # the static mode 0x01 we just set and resets MCU brightness to 0 when streaming ends.
 
-            print(f"[+] Keyboard set to RGB({r}, {g}, {b}) brightness={brightness}")
+            msg = f"[+] Keyboard set to RGB({r}, {g}, {b})"
+            if brightness is not None:
+                msg += f" brightness={brightness}"
+            print(msg)
             return True
         finally:
             dev.close()
 
     def set_keyboard_mode(self, mode_name: str, speed: int = 5, brightness: Optional[int] = None, direction: int = 1):
-        brightness = self._brightness(brightness)
         """Sets any of the 20+ hardware animation modes."""
+        if brightness is not None:
+            if type(brightness) is not int or not 0 <= brightness <= 10:
+                raise ValueError('Brightness must be an integer from 0 to 10')
+            self.keyboard_brightness = brightness
+            self._save_state()
+            active_b = brightness
+        else:
+            active_b = self.get_device_brightness('keyboard')
+
         if self.orgb.is_available() and 'keyboard' in self.orgb.devices:
-            if self.orgb.set_device_mode('keyboard', mode_name, speed, brightness):
+            if self.orgb.set_device_mode('keyboard', mode_name, speed, active_b):
                 print(f"[+] Keyboard mode set to '{mode_name}' via OpenRGB")
                 return True
 
@@ -939,7 +1062,7 @@ class PredatorLighting:
             print("[!] Failed to open Keyboard (VID: 0x05AF, PID: 0x666A, Interface: 3)")
             return False
         try:
-            b_inv = 10 - brightness
+            b_inv = 10 - active_b
             dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
             dev.send_feature(make_9byte_report([0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]))
             dev.send_feature(make_9byte_report([0x08, 0x02, mode_id, b_inv, speed, direction, 0x00]))
@@ -950,10 +1073,19 @@ class PredatorLighting:
         finally:
             dev.close()
 
-    def set_keyboard_zones(self, zones: List[Tuple[int, int, int]]):
+    def set_keyboard_zones(self, zones: List[Tuple[int, int, int]], brightness: Optional[int] = None):
         """Sets 4 global keyboard zones (Left, Mid-Left, Mid-Right, Numpad) via per-key matrix mapping."""
         if len(zones) != 4:
             raise ValueError("Expected exactly 4 RGB tuples for keyboard zones")
+
+        if brightness is not None:
+            if type(brightness) is not int or not 0 <= brightness <= 10:
+                raise ValueError('Brightness must be an integer from 0 to 10')
+            self.keyboard_brightness = brightness
+            self._save_state()
+            active_b = brightness
+        else:
+            active_b = self.get_device_brightness('keyboard')
 
         if self.orgb.is_available() and 'keyboard' in self.orgb.devices:
             dev = self.orgb.devices['keyboard']
@@ -965,7 +1097,7 @@ class PredatorLighting:
             for i in range(total):
                 z_idx = min(3, i // q)
                 rgb = zones[z_idx]
-                new_colors.append(RGBColor(*(round(v * self.brightness / 10) for v in rgb)))
+                new_colors.append(RGBColor(*(round(v * active_b / 10) for v in rgb)))
             dev.set_colors(new_colors, fast=True)
             print(f"[+] Keyboard 4 zones set via OpenRGB: Z1={zones[0]}, Z2={zones[1]}, Z3={zones[2]}, Z4={zones[3]}")
             return True
@@ -985,17 +1117,26 @@ class PredatorLighting:
                     buf[slot*4 + 2] = rgb[1]
                     buf[slot*4 + 3] = rgb[2]
 
-            self._stream_keyboard_matrix(dev, buf)
+            self._stream_keyboard_matrix(dev, buf, brightness=active_b)
             print(f"[+] Keyboard 4 zones set via Direct HID: Z1={zones[0]}, Z2={zones[1]}, Z3={zones[2]}, Z4={zones[3]}")
             return True
         finally:
             dev.close()
 
-    def set_per_key_colors(self, key_color_map: Dict[str, Tuple[int, int, int]], default_rgb: Tuple[int, int, int] = (0, 0, 0)):
+    def set_per_key_colors(self, key_color_map: Dict[str, Tuple[int, int, int]], default_rgb: Tuple[int, int, int] = (0, 0, 0), brightness: Optional[int] = None):
         """
         Sets individual per-key RGB colors.
         Accepts a dictionary mapping key name (e.g. 'w', 'space', 'esc') to (R, G, B).
         """
+        if brightness is not None:
+            if type(brightness) is not int or not 0 <= brightness <= 10:
+                raise ValueError('Brightness must be an integer from 0 to 10')
+            self.keyboard_brightness = brightness
+            self._save_state()
+            active_b = brightness
+        else:
+            active_b = self.get_device_brightness('keyboard')
+
         if self.orgb.is_available() and 'keyboard' in self.orgb.devices:
             dev = self.orgb.devices['keyboard']
             from openrgb.utils import RGBColor
@@ -1004,7 +1145,7 @@ class PredatorLighting:
             for k_name, rgb in key_color_map.items():
                 idx = KEY_NAME_MAP.get(k_name.lower())
                 if idx is not None and idx < len(colors):
-                    colors[idx] = RGBColor(*(round(v * self.brightness / 10) for v in rgb))
+                    colors[idx] = RGBColor(*(round(v * active_b / 10) for v in rgb))
             dev.set_colors(colors, fast=True)
             print(f"[+] Per-key RGB colors updated via OpenRGB ({len(key_color_map)} custom keys set).")
             return True
@@ -1036,14 +1177,23 @@ class PredatorLighting:
                         buf[slot*4 + 3] = rgb[2]
                         matched_count += 1
 
-            self._stream_keyboard_matrix(dev, buf)
+            self._stream_keyboard_matrix(dev, buf, brightness=active_b)
             print(f"[+] Per-key RGB colors updated via Direct HID ({matched_count} custom keys set).")
             return True
         finally:
             dev.close()
 
-    def set_magkey_cluster(self, r: int, g: int, b: int, mode: str = "static"):
+    def set_magkey_cluster(self, r: int, g: int, b: int, mode: str = "static", brightness: Optional[int] = None):
         """Sets all MagKey 3.0 buttons (WASD) together."""
+        if brightness is not None:
+            if type(brightness) is not int or not 0 <= brightness <= 10:
+                raise ValueError('Brightness must be an integer from 0 to 10')
+            self.keyboard_brightness = brightness
+            self._save_state()
+            active_b = brightness
+        else:
+            active_b = self.get_device_brightness('keyboard')
+
         if self.orgb.is_available() and 'keyboard' in self.orgb.devices:
             dev = self.orgb.devices['keyboard']
             from openrgb.utils import RGBColor
@@ -1075,7 +1225,7 @@ class PredatorLighting:
             # Set MAG hardware mode in firmware
             dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
             dev.send_feature(make_9byte_report([0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]))
-            dev.send_feature(make_9byte_report([0x08, 0x02, mode_byte, 10 - self.brightness, 0x05, 0x00, 0x00]))
+            dev.send_feature(make_9byte_report([0x08, 0x02, mode_byte, 10 - active_b, 0x05, 0x00, 0x00]))
             dev.send_feature(make_9byte_report([0x14, 0x00, 0x00, r, g, b, 0x00]))
             dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
 
@@ -1085,34 +1235,35 @@ class PredatorLighting:
                 "a": (r, g, b),
                 "s": (r, g, b),
                 "d": (r, g, b),
-            })
+            }, brightness=active_b)
         finally:
             dev.close()
 
-    def set_magkey_individual(self, w: Tuple[int,int,int], a: Tuple[int,int,int], s: Tuple[int,int,int], d: Tuple[int,int,int]):
+    def set_magkey_individual(self, w: Tuple[int,int,int], a: Tuple[int,int,int], s: Tuple[int,int,int], d: Tuple[int,int,int], brightness: Optional[int] = None):
         """Sets individual distinct colors on the MagKey buttons: W, A, S, and D."""
         return self.set_per_key_colors({
             "w": w,
             "a": a,
             "s": s,
             "d": d
-        })
+        }, brightness=brightness)
 
     # =========================================================================
     # GLOBAL SYNCHRONIZATION
     # =========================================================================
 
     def set_all(self, r: int, g: int, b: int, brightness: Optional[int] = None):
-        brightness = self._brightness(brightness)
         """Sets ALL lighting on the laptop (Keyboard, Rear Lightbar 7 Zones, Cover Logo 3 Zones, Base Logo) to one color."""
-        self.set_keyboard_static(r, g, b, brightness)
+        if brightness is not None:
+            self._brightness(brightness)
+        self.set_keyboard_static(r, g, b, brightness=brightness)
         # set_cover_logo_3zones must come BEFORE set_lightbar and set_base_logo because they
         # all share the same Darfon 0D62:BA51 device. Sending lightbar/base_logo packets
         # immediately after logo packets would corrupt the logo state. Each call opens/closes
         # the device independently, so ordering matters.
-        self.set_cover_logo_uniform(r, g, b)
-        self.set_lightbar_uniform(r, g, b)
-        self.set_base_logo(r, g, b)
+        self.set_cover_logo_uniform(r, g, b, brightness=brightness)
+        self.set_lightbar_uniform(r, g, b, brightness=brightness)
+        self.set_base_logo(r, g, b, brightness=brightness)
         print(f"[+] All laptop lighting zones synchronized to RGB({r}, {g}, {b})!")
 
 
@@ -1196,9 +1347,11 @@ def interactive_cli(brightness=None):
             pl.set_magkey_individual(w, a, s, d)
         elif choice == "10":
             c = input("Enter Keyboard Color [#RRGGBB]: ").strip() or "#00AEC7"
-            b = int(input(f"Brightness (0-10) [Current: {pl.brightness}]: ").strip() or str(pl.brightness))
+            curr_b = pl.get_device_brightness('keyboard')
+            b_in = input(f"Brightness (0-10) [Current: {curr_b}, Enter to keep]: ").strip()
+            b = int(b_in) if b_in else None
             r, g, b_val = parse_color(c)
-            pl.set_keyboard_static(r, g, b_val, b)
+            pl.set_keyboard_static(r, g, b_val, brightness=b)
         elif choice == "11":
             print("Configure 4 Keyboard Zones:")
             z1 = parse_color(input("  Zone 1 (Far Left): ").strip() or "#00AEC7")
@@ -1250,63 +1403,74 @@ def main():
         interactive_cli(args.brightness)
         return
 
-    pl = PredatorLighting(brightness=None)
+    pl = PredatorLighting(brightness=args.brightness)
+
+    has_command = any([
+        args.all, args.lightbar, args.lightbar_7zones, args.lightbar_mode,
+        args.cover_logo, args.cover_logo_3zones, args.cover_logo_mode,
+        args.base_logo, args.magkey, args.magkey_wasd,
+        args.keyboard, args.kb_zones, args.kb_mode, args.key
+    ])
+
+    if args.brightness is not None and not has_command:
+        print(f"[+] Brightness updated to {args.brightness}/10 across all devices.")
+        return
 
     if args.all:
         r, g, b = parse_color(args.all)
-        pl.set_all(r, g, b)
+        pl.set_all(r, g, b, brightness=args.brightness)
 
     if args.lightbar:
         r, g, b = parse_color(args.lightbar)
-        pl.set_lightbar_uniform(r, g, b)
+        pl.set_lightbar_uniform(r, g, b, brightness=args.brightness)
 
     if args.lightbar_7zones:
         zones = [parse_color(z) for z in args.lightbar_7zones]
-        pl.set_lightbar_7zones(zones)
+        pl.set_lightbar_7zones(zones, brightness=args.brightness)
 
     if args.lightbar_mode:
-        pl.set_lightbar_mode(args.lightbar_mode, speed=args.speed, brightness=None)
+        pl.set_lightbar_mode(args.lightbar_mode, speed=args.speed, brightness=args.brightness)
 
     if args.cover_logo:
         r, g, b = parse_color(args.cover_logo)
-        pl.set_cover_logo_uniform(r, g, b)
+        pl.set_cover_logo_uniform(r, g, b, brightness=args.brightness)
 
     if args.cover_logo_3zones:
         zones = [parse_color(z) for z in args.cover_logo_3zones]
-        pl.set_cover_logo_3zones(zones)
+        pl.set_cover_logo_3zones(zones, brightness=args.brightness)
 
     if args.cover_logo_mode:
-        pl.set_cover_logo_mode(args.cover_logo_mode, speed=args.speed, brightness=None)
+        pl.set_cover_logo_mode(args.cover_logo_mode, speed=args.speed, brightness=args.brightness)
 
     if args.base_logo:
         r, g, b = parse_color(args.base_logo)
-        pl.set_base_logo(r, g, b)
+        pl.set_base_logo(r, g, b, brightness=args.brightness)
 
     if args.magkey:
         r, g, b = parse_color(args.magkey)
-        pl.set_magkey_cluster(r, g, b)
+        pl.set_magkey_cluster(r, g, b, brightness=args.brightness)
 
     if args.magkey_wasd:
         w = parse_color(args.magkey_wasd[0])
         a = parse_color(args.magkey_wasd[1])
         s = parse_color(args.magkey_wasd[2])
         d = parse_color(args.magkey_wasd[3])
-        pl.set_magkey_individual(w, a, s, d)
+        pl.set_magkey_individual(w, a, s, d, brightness=args.brightness)
 
     if args.keyboard:
         r, g, b = parse_color(args.keyboard)
-        pl.set_keyboard_static(r, g, b)
+        pl.set_keyboard_static(r, g, b, brightness=args.brightness)
 
     if args.kb_zones:
         zones = [parse_color(z) for z in args.kb_zones]
-        pl.set_keyboard_zones(zones)
+        pl.set_keyboard_zones(zones, brightness=args.brightness)
 
     if args.kb_mode:
-        pl.set_keyboard_mode(args.kb_mode, speed=args.speed, brightness=None)
+        pl.set_keyboard_mode(args.kb_mode, speed=args.speed, brightness=args.brightness)
 
     if args.key:
         k_name, c = args.key
-        pl.set_per_key_colors({k_name: parse_color(c)})
+        pl.set_per_key_colors({k_name: parse_color(c)}, brightness=args.brightness)
 
 if __name__ == "__main__":
     main()

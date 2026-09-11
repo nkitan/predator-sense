@@ -83,5 +83,71 @@ class LightingTests(unittest.TestCase):
                 self.assertEqual(base_file.read_text(), "5 00aec7\n")
 
 
+    def test_set_lightbar_color_without_explicit_brightness_keeps_existing_brightness(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(ctl, 'OpenRGBBackend') as orgb, \
+             patch.object(ctl, 'HIDBackend'), patch.object(ctl.time, 'sleep'):
+            orgb.return_value.is_available.return_value = False
+            state = Path(tmp) / 'settings.json'
+            bar_file = Path(tmp) / 'lightbar'
+            # Hardware/sysfs currently has brightness 4
+            bar_file.write_text("4 000000 000000 000000 000000 000000 000000 000000\n")
+            with patch.object(ctl, 'SYSFS_LIGHTBAR', bar_file):
+                pl = ctl.PredatorLighting(state_path=state)
+                # Setting color without explicit brightness
+                self.assertTrue(pl.set_lightbar_uniform(255, 0, 0))
+                # Must keep brightness 4 as is, not reset to default 9
+                parts = bar_file.read_text().split()
+                self.assertEqual(parts[0], "4")
+                self.assertEqual(parts[1], "ff0000")
+
+    def test_set_base_logo_color_without_explicit_brightness_keeps_existing_brightness(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(ctl, 'OpenRGBBackend') as orgb, \
+             patch.object(ctl, 'HIDBackend'), patch.object(ctl.time, 'sleep'):
+            orgb.return_value.is_available.return_value = False
+            state = Path(tmp) / 'settings.json'
+            base_file = Path(tmp) / 'base_logo'
+            # Hardware/sysfs currently has brightness 2
+            base_file.write_text("2 00aec7\n")
+            with patch.object(ctl, 'SYSFS_BASE_LOGO', base_file):
+                pl = ctl.PredatorLighting(state_path=state)
+                # Setting color without explicit brightness
+                self.assertTrue(pl.set_base_logo(255, 0, 0))
+                # Must keep brightness 2 as is
+                self.assertEqual(base_file.read_text(), "2 ff0000\n")
+
+    def test_independent_device_brightness_preserved_across_color_changes(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(ctl, 'OpenRGBBackend') as orgb, \
+             patch.object(ctl, 'HIDBackend'), patch.object(ctl.time, 'sleep'):
+            orgb.return_value.is_available.return_value = False
+            state = Path(tmp) / 'settings.json'
+            bar_file = Path(tmp) / 'lightbar'
+            bar_file.write_text("4 000000 000000 000000 000000 000000 000000 000000\n")
+            base_file = Path(tmp) / 'base_logo'
+            base_file.write_text("2 00aec7\n")
+            with patch.object(ctl, 'SYSFS_LIGHTBAR', bar_file), \
+                 patch.object(ctl, 'SYSFS_BASE_LOGO', base_file):
+                # First, explicitly set keyboard brightness to 6
+                pl = ctl.PredatorLighting(state_path=state)
+                pl.set_keyboard_static(0, 0, 255, brightness=6)
+                self.assertEqual(pl.get_device_brightness('keyboard'), 6)
+                self.assertEqual(pl.get_device_brightness('lightbar'), 4)
+                self.assertEqual(pl.get_device_brightness('base_logo'), 2)
+
+                # Now set lightbar color without brightness
+                pl.set_lightbar_uniform(0, 255, 0)
+                # Lightbar brightness must remain 4
+                self.assertEqual(bar_file.read_text().split()[0], "4")
+                # Keyboard brightness must still be 6
+                self.assertEqual(pl.get_device_brightness('keyboard'), 6)
+
+                # Now set keyboard color without brightness
+                pl.set_keyboard_static(255, 255, 0)
+                # Keyboard brightness must still be 6
+                self.assertEqual(pl.get_device_brightness('keyboard'), 6)
+
+
 if __name__ == '__main__':
     unittest.main()
