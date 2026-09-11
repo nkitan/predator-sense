@@ -51,6 +51,7 @@ class ChassisVisualizer(Static):
     lightbar_colors = reactive(["#00AEC7"] * 7)
     cover_colors = reactive(["#00AEC7"] * 3)
     kb_colors = reactive(["#00AEC7"] * 4)
+    magkey_color = reactive("#00AEC7")
     base_color = reactive("#00AEC7")
 
     def render(self) -> str:
@@ -61,6 +62,7 @@ class ChassisVisualizer(Static):
             f"[{self.cover_colors[2]}]►►[/{self.cover_colors[2]}]"
         )
         kb = "".join(f"[{c}]██████[/{c}]" for c in self.kb_colors)
+        mg = f"[{self.magkey_color}][W][A][S][D][/{self.magkey_color}]"
         bs = f"[{self.base_color}]████████[/{self.base_color}]"
 
         return (
@@ -68,6 +70,7 @@ class ChassisVisualizer(Static):
             f"│  [bold white]Rear Lightbar (7Z):[/bold white]  {lb}       │\n"
             f"│  [bold white]Cover Logo (3Z):[/bold white]     [dim]Left Horn[/dim] {cv} [dim]Right Horn[/dim]               │\n"
             f"│  [bold white]Keyboard (4Z):[/bold white]       {kb}             │\n"
+            f"│  [bold white]MagKey 3.0 (WASD):[/bold white]   {mg}                                 │\n"
             f"│  [bold white]Base Logo (1Z):[/bold white]      {bs}                               │\n"
             "╰─────────────────────────────────────────────────────────────────────────────╯"
         )
@@ -89,10 +92,34 @@ class PredatorTUIApp(App):
     }
     #visualizer-box {
         height: auto;
-        margin: 1 2;
+        margin: 1 2 0 2;
         border: heavy #00aec7;
         background: #131b26;
         padding: 0 1;
+    }
+    #master-controls {
+        height: auto;
+        margin: 1 2;
+        padding: 0 1;
+        background: #161e2b;
+        border: solid #2a3b54;
+    }
+    .bright-row {
+        height: auto;
+        align: left middle;
+    }
+    .bright-label {
+        margin: 1 1 0 0;
+        text-style: bold;
+    }
+    #lbl-bright-val {
+        margin: 1 2 0 0;
+        min-width: 6;
+    }
+    .bright-btn {
+        min-width: 4;
+        margin: 0 1 0 0;
+        height: 3;
     }
     .section-title {
         text-style: bold;
@@ -125,18 +152,30 @@ class PredatorTUIApp(App):
         ("s", "sync_wallpaper", "Sync Wallpaper"),
         ("0", "lights_off", "Turn Off All"),
         ("t", "preset_teal", "Predator Teal"),
+        ("+", "bright_up", "Brightness +"),
+        ("=", "bright_up", "Brightness +"),
+        ("-", "bright_down", "Brightness -"),
     ]
 
     def __init__(self, pl: Optional[PredatorLighting] = None):
         super().__init__()
         self.pl = pl or PredatorLighting()
-        self.current_theme = None
+        self.active_color_theme = None
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         yield Container(
             ChassisVisualizer(id="visualizer"),
             id="visualizer-box"
+        )
+        yield Container(
+            Horizontal(
+                Label("[bold cyan]Master Brightness:[/bold cyan] ", classes="bright-label"),
+                Label(f"[bold white]{self.pl.brightness}/10[/bold white]", id="lbl-bright-val"),
+                *[Button(str(b), id=f"btn-bright-{b}", classes="bright-btn") for b in range(11)],
+                classes="bright-row",
+            ),
+            id="master-controls"
         )
 
         with TabbedContent():
@@ -153,11 +192,6 @@ class PredatorTUIApp(App):
                 yield Static(id="wp-status", classes="status-box")
 
             with TabPane("Zone Colors", id="tab-zones"):
-                yield Label("[bold cyan]Master Brightness (0-10):[/bold cyan]")
-                with Horizontal():
-                    for b in range(11):
-                        yield Button(str(b), id=f"btn-bright-{b}", classes="preset-btn")
-
                 yield Label("[bold cyan]Keyboard (4 Zones - Left to Right):[/bold cyan]", classes="section-title")
                 with Horizontal():
                     yield Input(placeholder="Zone 1", value="#00AEC7", id="kb-z1", classes="zone-input")
@@ -165,6 +199,11 @@ class PredatorTUIApp(App):
                     yield Input(placeholder="Zone 3", value="#00AEC7", id="kb-z3", classes="zone-input")
                     yield Input(placeholder="Zone 4", value="#00AEC7", id="kb-z4", classes="zone-input")
                     yield Button("Apply KB", id="btn-apply-kb", variant="primary")
+
+                yield Label("[bold cyan]MagKey 3.0 (WASD Cluster):[/bold cyan]", classes="section-title")
+                with Horizontal():
+                    yield Input(placeholder="WASD Color", value="#00AEC7", id="magkey-input", classes="zone-input")
+                    yield Button("Apply MagKey", id="btn-apply-magkey", variant="primary")
 
                 yield Label("[bold cyan]Rear Lightbar (7 Zones):[/bold cyan]", classes="section-title")
                 with Horizontal():
@@ -227,6 +266,7 @@ class PredatorTUIApp(App):
                 self.query_one("#kb-z3", Input).value,
                 self.query_one("#kb-z4", Input).value,
             ]
+            vis.magkey_color = self.query_one("#magkey-input", Input).value
             vis.lightbar_colors = [
                 self.query_one(f"#lb-z{i}", Input).value for i in range(1, 8)
             ]
@@ -234,6 +274,7 @@ class PredatorTUIApp(App):
                 self.query_one(f"#cv-z{i}", Input).value for i in range(1, 4)
             ]
             vis.base_color = self.query_one("#base-color-input", Input).value
+            vis.refresh()
         except Exception:
             pass
 
@@ -248,6 +289,21 @@ class PredatorTUIApp(App):
         except Exception:
             pass
 
+    def set_master_brightness(self, val: int) -> None:
+        self.pl.apply_brightness(val)
+        try:
+            lbl = self.query_one("#lbl-bright-val", Label)
+            lbl.update(f"[bold white]{val}/10[/bold white]")
+        except Exception:
+            pass
+        self.notify(f"Brightness set to {val}/10 across all devices.")
+
+    def action_bright_up(self) -> None:
+        self.set_master_brightness(min(10, self.pl.brightness + 1))
+
+    def action_bright_down(self) -> None:
+        self.set_master_brightness(max(0, self.pl.brightness - 1))
+
     @on(Button.Pressed)
     def handle_button_press(self, event: Button.Pressed) -> None:
         btn_id = event.button.id or ""
@@ -260,11 +316,7 @@ class PredatorTUIApp(App):
         # Brightness
         elif btn_id.startswith("btn-bright-"):
             val = int(btn_id.split("-")[-1])
-            self.pl.brightness = val
-            for dev in ('keyboard', 'lightbar', 'cover_logo', 'base_logo'):
-                setattr(self.pl, f"{dev}_brightness", val)
-            self.pl._save_state()
-            self.notify(f"Brightness set to {val}/10 across all devices.")
+            self.set_master_brightness(val)
 
         # Wallpaper Sync
         elif btn_id == "btn-sync-wp":
@@ -283,6 +335,13 @@ class PredatorTUIApp(App):
             self.pl.set_keyboard_zones(z)
             self.refresh_visualizer()
             self.notify("Keyboard zones applied.")
+
+        # Apply MagKey
+        elif btn_id == "btn-apply-magkey":
+            r, g, b = parse_color(self.query_one("#magkey-input", Input).value)
+            self.pl.set_magkey_cluster(r, g, b)
+            self.refresh_visualizer()
+            self.notify("MagKey 3.0 (WASD) applied.")
 
         # Apply Lightbar
         elif btn_id == "btn-apply-lb":
@@ -336,6 +395,7 @@ class PredatorTUIApp(App):
         # Update input fields
         for i in range(1, 5):
             self.query_one(f"#kb-z{i}", Input).value = hex_code
+        self.query_one("#magkey-input", Input).value = hex_code
         for i in range(1, 8):
             self.query_one(f"#lb-z{i}", Input).value = hex_code
         for i in range(1, 4):
@@ -351,17 +411,16 @@ class PredatorTUIApp(App):
             kb_hex = [wallpaper_sync.rgb_to_hex(*c) for c in theme["keyboard_zones"]]
             lb_hex = [wallpaper_sync.rgb_to_hex(*c) for c in theme["lightbar_zones"]]
             cv_hex = [wallpaper_sync.rgb_to_hex(*c) for c in theme["cover_logo_zones"]]
+            magkey_hex = wallpaper_sync.rgb_to_hex(*theme["primary"])
             base_hex = wallpaper_sync.rgb_to_hex(*theme["base_logo"])
 
-            # Set hardware
-            self.pl.set_cover_logo_3zones(theme["cover_logo_zones"])
-            self.pl.set_keyboard_zones(theme["keyboard_zones"])
-            self.pl.set_lightbar_7zones(theme["lightbar_zones"])
-            self.pl.set_base_logo(*theme["base_logo"])
+            # Set hardware using sync_wallpaper (covers cover logo, keyboard, magkey, lightbar, base logo)
+            self.pl.sync_wallpaper(preview=False)
 
             # Update inputs
             for i, h in enumerate(kb_hex, 1):
                 self.query_one(f"#kb-z{i}", Input).value = h
+            self.query_one("#magkey-input", Input).value = magkey_hex
             for i, h in enumerate(lb_hex, 1):
                 self.query_one(f"#lb-z{i}", Input).value = h
             for i, h in enumerate(cv_hex, 1):

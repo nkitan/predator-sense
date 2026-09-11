@@ -61,6 +61,7 @@ KEYBOARD_MODES = {
     "mag_wave": 0x43,
     "mag_neon": 0x45,
 }
+SunrexKeyboardModes = KEYBOARD_MODES
 
 # Darfon Dynamic Animation Modes (Cover Logo)
 DARFON_MODES = {
@@ -208,6 +209,8 @@ KEY_NAME_MAP = {
     "menu": 109,
     "backslash": 110, "\\": 110,
 }
+# Inverted lookup: Key ID -> Matrix Slot index (0..127) in Sunrex 504-byte streaming buffer
+KEY_TO_SLOT_666A = {key_id: slot for slot, key_id in enumerate(MATRIX_INDICES_666A) if key_id >= 0}
 
 # 4 Keyboard Zones assignment: mapping key index to zone (0=Far-Left, 1=Mid-Left, 2=Mid-Right, 3=Numpad)
 KEY_ZONE_ASSIGNMENT = {
@@ -662,6 +665,53 @@ class PredatorLighting:
             self._save_state()
         return self.brightness
 
+    def apply_brightness(self, value: int):
+        """Sets master brightness (0-10) and actively applies it across all physical hardware."""
+        self._brightness(value)
+        # 1. Rear Lightbar
+        if SYSFS_LIGHTBAR.exists():
+            try:
+                cur = SYSFS_LIGHTBAR.read_text().strip().split()
+                if len(cur) >= 8:
+                    colors = cur[1:8]
+                    SYSFS_LIGHTBAR.write_text(f"{value} " + " ".join(colors) + "\n")
+            except Exception:
+                pass
+        # 2. Base Logo
+        if SYSFS_BASE_LOGO.exists():
+            try:
+                cur = SYSFS_BASE_LOGO.read_text().strip().split()
+                if len(cur) >= 2:
+                    color = cur[1]
+                    SYSFS_BASE_LOGO.write_text(f"{value} {color}\n")
+            except Exception:
+                pass
+        # 3. Keyboard & MagKey
+        dev = self.backend.open_device(KEYBOARD_VID, KEYBOARD_PID, interface_num=KEYBOARD_INTERFACE, usage_page=KEYBOARD_USAGE_PAGE)
+        if dev:
+            try:
+                b_inv = max(0, min(10, 10 - value))
+                dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
+                dev.send_feature(make_9byte_report([0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]))
+                dev.send_feature(make_9byte_report([0x08, 0x02, 0x01, b_inv, 0x05, 0x00, 0x00]))
+                dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
+            except Exception:
+                pass
+            finally:
+                dev.close()
+        # 4. Cover Logo (Darfon)
+        dev_d = self.backend.open_device(DARFON_VID, DARFON_PID, interface_num=DARFON_INTERFACE, usage_page=DARFON_USAGE_PAGE)
+        if dev_d:
+            try:
+                scaled_b = int(round(value * 25.5))
+                dev_d.send_feature(make_9byte_report([0x04, 0x00, 0x00, scaled_b, 0x00, 0x00, 0x00]))
+            except Exception:
+                pass
+            finally:
+                dev_d.close()
+        print(f"[+] Brightness applied: {value}/10 across all hardware.")
+        return True
+
     def get_device_brightness(self, device: str) -> int:
         if device == 'lightbar':
             if self.lightbar_brightness is not None:
@@ -1112,9 +1162,9 @@ class PredatorLighting:
             return False
         try:
             buf = bytearray(504)
-            for key_idx, slot in enumerate(MATRIX_INDICES_666A):
-                if slot >= 0 and slot*4 + 3 < len(buf):
-                    zone_idx = KEY_ZONE_ASSIGNMENT.get(key_idx, 0)
+            for slot, key_id in enumerate(MATRIX_INDICES_666A):
+                if key_id >= 0 and slot*4 + 3 < len(buf):
+                    zone_idx = KEY_ZONE_ASSIGNMENT.get(key_id, 0)
                     rgb = zones[zone_idx]
                     buf[slot*4 + 0] = 0x00
                     buf[slot*4 + 1] = rgb[0]
@@ -1161,8 +1211,8 @@ class PredatorLighting:
         try:
             buf = bytearray(504)
             # Default background
-            for slot in MATRIX_INDICES_666A:
-                if slot >= 0 and slot*4 + 3 < len(buf):
+            for slot, key_id in enumerate(MATRIX_INDICES_666A):
+                if key_id >= 0 and slot*4 + 3 < len(buf):
                     buf[slot*4 + 0] = 0x00
                     buf[slot*4 + 1] = default_rgb[0]
                     buf[slot*4 + 2] = default_rgb[1]
@@ -1171,10 +1221,10 @@ class PredatorLighting:
             # Custom key overrides
             matched_count = 0
             for k_name, rgb in key_color_map.items():
-                key_idx = KEY_NAME_MAP.get(k_name.lower())
-                if key_idx is not None and key_idx < len(MATRIX_INDICES_666A):
-                    slot = MATRIX_INDICES_666A[key_idx]
-                    if slot >= 0 and slot*4 + 3 < len(buf):
+                key_id = KEY_NAME_MAP.get(k_name.lower())
+                if key_id is not None:
+                    slot = KEY_TO_SLOT_666A.get(key_id)
+                    if slot is not None and slot*4 + 3 < len(buf):
                         buf[slot*4 + 0] = 0x00
                         buf[slot*4 + 1] = rgb[0]
                         buf[slot*4 + 2] = rgb[1]
@@ -1188,7 +1238,7 @@ class PredatorLighting:
             dev.close()
 
     def set_magkey_cluster(self, r: int, g: int, b: int, mode: str = "static", brightness: Optional[int] = None):
-        """Sets all MagKey 3.0 buttons (WASD) together."""
+        """Sets all MagKey 3.0 buttons (WASD) together via Sunrex dedicated MAG firmware mode."""
         if brightness is not None:
             if type(brightness) is not int or not 0 <= brightness <= 10:
                 raise ValueError('Brightness must be an integer from 0 to 10')
@@ -1225,32 +1275,28 @@ class PredatorLighting:
             print("[!] Failed to open Keyboard (VID: 0x05AF, PID: 0x666A, Interface: 3)")
             return False
         try:
+            b_inv = max(0, min(10, 10 - active_b))
             mode_byte = 0x41 if mode == "static" else KEYBOARD_MODES.get(f"mag_{mode}", 0x41)
             # Set MAG hardware mode in firmware
             dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
             dev.send_feature(make_9byte_report([0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]))
-            dev.send_feature(make_9byte_report([0x08, 0x02, mode_byte, 10 - active_b, 0x05, 0x00, 0x00]))
+            dev.send_feature(make_9byte_report([0x08, 0x02, mode_byte, b_inv, 0x05, 0x00, 0x00]))
             dev.send_feature(make_9byte_report([0x14, 0x00, 0x00, r, g, b, 0x00]))
             dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
-
-            # Also update WASD matrix positions
-            return self.set_per_key_colors({
-                "w": (r, g, b),
-                "a": (r, g, b),
-                "s": (r, g, b),
-                "d": (r, g, b),
-            }, brightness=active_b)
+            print(f"[+] MagKey 3.0 Cluster (WASD) set to RGB({r}, {g}, {b})")
+            return True
         finally:
             dev.close()
 
-    def set_magkey_individual(self, w: Tuple[int,int,int], a: Tuple[int,int,int], s: Tuple[int,int,int], d: Tuple[int,int,int], brightness: Optional[int] = None):
+    def set_magkey_individual(self, w: Tuple[int,int,int], a: Tuple[int,int,int], s: Tuple[int,int,int], d: Tuple[int,int,int], default_rgb: Optional[Tuple[int,int,int]] = None, brightness: Optional[int] = None):
         """Sets individual distinct colors on the MagKey buttons: W, A, S, and D."""
+        def_col = default_rgb or (0, 174, 199)
         return self.set_per_key_colors({
             "w": w,
             "a": a,
             "s": s,
             "d": d
-        }, brightness=brightness)
+        }, default_rgb=def_col, brightness=brightness)
 
     # =========================================================================
     # GLOBAL SYNCHRONIZATION

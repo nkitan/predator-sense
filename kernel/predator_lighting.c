@@ -5,6 +5,7 @@
  * base_logo = brightness + RRGGBB; lightbar_mode = mode speed brightness.
  */
 #include <linux/acpi.h>
+#include <linux/delay.h>
 #include <linux/dmi.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -54,28 +55,14 @@ static unsigned int current_base_logo_brightness = 9;
 
 static int set_rear_enabled(const u32 *colors)
 {
-	u8 reply[16], input[16] = { 0x10 };
-	u32 query = 0;
-	size_t len = sizeof(reply);
+	u8 input[16] = { 0x10 };
 	unsigned int i, mask = 0;
 
-	/* If query succeeds and layout is 16 bytes, check interleaved zone support */
-	if (gaming_call(4, &query, sizeof(query), reply, &len) == 0 && len == 16) {
-		for (i = 0; i < 7; i++) {
-			int byte_idx = 12 + (i % 2);
-			int bit_shift = (i / 2) * 2;
-			if (((reply[byte_idx] >> bit_shift) & 3) == 3)
-				return -EOPNOTSUPP;
-		}
-	}
-
-	memset(input + 6, 0xff, 8); /* Leave front/left/right untouched. */
+	memset(input + 6, 0xff, 6); /* Leave front/left/right (bytes 6-11) untouched: 0xff */
 	for (i = 0; i < 7; i++) {
 		if (!colors || colors[i])
 			mask |= 1 << (2 * i);
 	}
-	/* Preserve the unused eighth zone with the firmware's 'unchanged' value. */
-	mask |= 3 << 14;
 	put_unaligned_le16(mask, input + 12);
 	return gaming_call(2, input, sizeof(input), NULL, NULL);
 }
@@ -123,22 +110,28 @@ static ssize_t lightbar_store(struct device *dev, struct device_attribute *attr,
 			return -EINVAL;
 	mutex_lock(&lighting_lock);
 	ret = set_rear_enabled(colors);
-	if (!ret)
+	if (!ret) {
+		usleep_range(10000, 15000);
 		ret = rear_mode(0, 0, brightness);
+	}
+	if (!ret)
+		usleep_range(10000, 15000);
 	for (i = 0; !ret && i < 7; i++) {
 		u8 input[8] = {
 			0,
-			(u8)(colors[i] & 0xff),         /* Blue */
-			(u8)((colors[i] >> 8) & 0xff),  /* Green */
 			(u8)((colors[i] >> 16) & 0xff), /* Red */
+			(u8)((colors[i] >> 8) & 0xff),  /* Green */
+			(u8)(colors[i] & 0xff),         /* Blue */
 			8,
 			(u8)(1 << i),                   /* Zone bit: 0x01..0x40 */
 			0,
 			0
 		};
 		ret = gaming_call(6, input, sizeof(input), NULL, NULL);
+		usleep_range(30000, 35000);
 	}
 	if (!ret) {
+		current_lightbar_mode = 0;
 		current_lightbar_brightness = brightness;
 		for (i = 0; i < 7; i++)
 			current_lightbar_colors[i] = colors[i];
