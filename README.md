@@ -292,12 +292,9 @@ predator-sense-reverse-eng/
 │   └── install-module.sh                    # Automated kernel module build, install, & udev setup script
 ├── install.sh                               # Single-step automated Linux installer
 ├── install.bat                              # Single-step automated Windows installer
-├── install_linux.sh                         # Linux setup compatibility forwarder
-├── install_windows.bat                      # Windows setup compatibility forwarder
 ├── predator_ctl.py                          # Unified CLI controller with dual-backend and sysfs support
 ├── predator_tui.py                          # Full-screen interactive Terminal User Interface (Textual)
 ├── wallpaper_sync.py                        # Wallpaper color extraction & theme generator (pywal / Pillow)
-├── predator_lights.py                       # Low-level direct HID module reference
 ├── requirements.txt                         # Python dependencies
 ├── test_lighting.py                         # Test suite for lighting commands, sysfs formats, & wallpaper sync
 ├── .gitignore                               # Git ignore configuration

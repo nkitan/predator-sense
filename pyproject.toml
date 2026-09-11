@@ -25,4 +25,4 @@ dependencies = [
 predator-lights = "predator_ctl:main"
 
 [tool.hatch.build.targets.wheel]
-only-include = ["predator_ctl.py", "predator_lights.py", "wallpaper_sync.py", "predator_tui.py"]
+only-include = ["predator_ctl.py", "wallpaper_sync.py", "predator_tui.py"]
