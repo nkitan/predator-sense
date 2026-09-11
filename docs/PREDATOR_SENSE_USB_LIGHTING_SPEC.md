@@ -4,13 +4,16 @@
 
 On the Acer Predator Helios 16 (`PH16-72`), PredatorSense controls all lighting zones across two primary USB HID controllers:
 
-| Peripheral Component | Physical Elements | USB VID:PID | HID Usage Page | Addressing Scheme | Responsible Controller |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Rear Lightbar** | **7 Distinct Zones** (Far Left to Far Right) | `0x0D62:0xBA51` | `0xFF01` | Subsystem `0x01`, Zone Index `1..7` | `DarfonUSBController.dll` |
-| **Cover Logo (Rear)** | **3 Distinct Zones** (Left Horn, Crown, Right Horn) | `0x0D62:0xBA51` | `0xFF01` | Subsystem `0x05`, Zone Index `1..3` | `DarfonUSBController.dll` |
-| **Base Logo** | **1 Single Color Zone** | `0x0D62:0xBA51` | `0xFF01` | Subsystem `0x00` (Direct) | `DarfonUSBController.dll` / ACPI EC |
-| **Keyboard** | **Per-Key RGB** (104+ individual keys) & **4 Global Zones** | `0x05AF:0x666A` | `0xFF02` | 65-byte matrix stream or 4-zone reports | `SunrexUSBKeyboard.dll` |
-| **MagKey 3.0 Cluster** | **Dedicated WASD Buttons** (`W`, `A`, `S`, `D`) | `0x05AF:0x666A` | `0xFF02` | MagKey modes (`0x41`, `0x43`, `0x45`) or individual key stream | `SunrexUSBKeyboard.dll` |
+| Peripheral Component | Physical Elements | USB VID:PID | HID Usage Page | Interface Number | Addressing Scheme | Responsible Controller |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Rear Cover Logo** | **3 Distinct Zones** (Left Wing, Crown, Right Wing) | `0x0D62:0xBA51` | `0xFF01` | Interface `0` | Subsystem `0x01`, Zone Index `1..3` | `DarfonUSBController.dll` |
+| **Rear Lightbar** | **7 Distinct Zones** (Far Left to Far Right) | `0x0D62:0xBA51` | `0xFF01` | Interface `0` | Subsystem `0x01`, Zone Index `1..7` (or ACPI EC) | `DarfonUSBController.dll` / `AcerECLightbarController.dll` |
+| **Base Logo** | **1 Single Color Zone** | `0x0D62:0xBA51` | `0xFF01` | Interface `0` | Subsystem `0x00` (Direct) | `DarfonUSBController.dll` / ACPI EC |
+| **Keyboard** | **Per-Key RGB Matrix** (126 keys) & **4 Global Zones** | `0x05AF:0x666A` | `0xFF02` | Interface `3` | 504-byte streaming matrix (8x 65B OUT reports) or mode opcodes | `SunrexUSBKeyboard.dll` |
+| **MagKey 3.0 Cluster** | **Dedicated WASD Buttons** (`W`, `A`, `S`, `D`) | `0x05AF:0x666A` | `0xFF02` | Interface `3` | MagKey modes (`0x41`, `0x43`, `0x45`) or per-key matrix slots | `SunrexUSBKeyboard.dll` |
+
+> [!IMPORTANT]
+> The Sunrex Keyboard device (`0x05AF:0x666A`) exposes 4 USB interfaces. Interface 0 is the standard OS boot keyboard input (`usage_page: 0xFF89`). The lighting controller is exclusively located on **Interface 3** (`usage_page: 0xFF02`). Sending lighting commands to Interface 0 will fail silently.
 
 ---
 
@@ -20,151 +23,114 @@ On the Acer Predator Helios 16 (`PH16-72`), PredatorSense controls all lighting 
 All mode, brightness, speed, and zone configuration commands are sent via 9-byte Feature Reports:
 ```
 Byte 0: Report ID (Always 0x00)
-Byte 1: Command Opcode (0x08 = Mode/Config, 0x14 = Direct Color/Zone, 0xB1 = Commit/Latch)
+Byte 1: Command Opcode (0x08 = Mode/Config, 0x14 = Direct Color/Zone, 0xB1 = Commit/Latch, 0x12/0x13 = Stream Preamble)
 Byte 2: Target Subsystem / Device Identifier
 Byte 3: Parameter 1 (Zone Index / Mode ID / Red)
-Byte 4: Parameter 2 (Speed / Green)
-Byte 5: Parameter 3 (Brightness / Blue)
+Byte 4: Parameter 2 (Speed / 10 - Brightness / Green)
+Byte 5: Parameter 3 (Brightness / Blue / Flags)
 Byte 6: Parameter 4 (Direction / Flags)
 Byte 7: Parameter 5 (Color Mode / Padding)
 Byte 8: Checksum Byte
 ```
 
-### Two's Complement Checksum Formula
-$$\text{Checksum} = (- \sum_{i=1}^{7} \text{byte}[i]) \pmod{256}$$
-$$\sum_{i=1}^{8} \text{byte}[i] \equiv 0 \pmod{256}$$
+### One's Complement Bitwise NOT Checksum Formula
+Reversed directly from the x86 assembly of `SunrexUSBKeyboard.dll` and `DarfonUSBController.dll` (which use instructions `add reg, ...` followed by `not reg`):
+
+$$\text{Checksum} = (\sim \sum_{i=1}^{7} \text{byte}[i]) \pmod{256}$$
+
+In Python:
+```python
+def calc_checksum(payload_7bytes: list[int]) -> int:
+    return (~sum(payload_7bytes)) & 0xFF
+```
+
+*(Note: Prior documentation incorrectly stated two's complement `(-sum) & 0xFF`. Two's complement produces checksum values that are off by 1, causing the device MCU to reject all packets.)*
 
 ---
 
-## 3. Rear Lightbar Protocol: 7 Physical Zones (`0x0D62:0xBA51`)
+## 3. Rear Cover Logo (3 Zones) & Base Logo (`0x0D62:0xBA51`)
 
-The rear lightbar has **7 physical LEDs / zones** spanning the rear exhaust grill from left to right:
-- **Zone 1**: Far Left
-- **Zone 2**: Mid-Left Outer
-- **Zone 3**: Mid-Left Inner
-- **Zone 4**: Center
-- **Zone 5**: Mid-Right Inner
-- **Zone 6**: Mid-Right Outer
-- **Zone 7**: Far Right
+### 3.1 Initialization Sequence
+Before transmitting reports, the Darfon controller requires an initial 65-byte output write:
+`[0x00, 0x41, 0x01, 0x00 ... (padded to 65 bytes)]`
 
-### 7-Zone Direct Color Transmission
-1. **Multi-Zone Preamble**:
-   `[0x00, 0x08, 0x01, 0x01, 0x05, 0x01, 0x00, 0x00, Checksum]`
-2. **Zone Packets (1 through 7)**:
-   - Zone 1: `[0x00, 0x14, 0x01, 0x01, R1, G1, B1, 0x03, Checksum]`
-   - Zone 2: `[0x00, 0x14, 0x01, 0x02, R2, G2, B2, 0x03, Checksum]`
-   - Zone 3: `[0x00, 0x14, 0x01, 0x03, R3, G3, B3, 0x03, Checksum]`
-   - Zone 4: `[0x00, 0x14, 0x01, 0x04, R4, G4, B4, 0x03, Checksum]`
-   - Zone 5: `[0x00, 0x14, 0x01, 0x05, R5, G5, B5, 0x03, Checksum]`
-   - Zone 6: `[0x00, 0x14, 0x01, 0x06, R6, G6, B6, 0x03, Checksum]`
-   - Zone 7: `[0x00, 0x14, 0x01, 0x07, R7, G7, B7, 0x03, Checksum]`
-
-### Lightbar Animation Modes
-- Opcode 1: `[0x00, 0x08, 0x00, 0x02, 0x05, Speed, Brightness, 0x01, Checksum]`
-- Opcode 2: `[0x00, 0x14, 0x00, ModeID, 0x01, 0x00, 0x00, 0x00, Checksum]`
-  - `ModeID`: `0x00`=Static, `0x01`=Breathing, `0x02`=Wave, `0x03`=Zoom, `0x04`=Neon
-
----
-
-## 4. Cover Logo (3 Zones) & Base Logo Protocol (`0x0D62:0xBA51`)
-
-### 4.1 Cover Logo (Rear Acer Predator Logo - 3 Zones)
-The rear lid predator logo features **3 addressable segments**:
+### 3.2 3-Zone Cover Logo Transmission
+The rear predator cover logo features 3 individually addressable segments:
 - **Zone 1**: Left Wing / Horn
 - **Zone 2**: Center Crown / Forehead
 - **Zone 3**: Right Wing / Horn
 
 #### Packet Sequence:
-1. `[0x00, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, Checksum]`
-2. Zone Reports:
-   - Zone 1: `[0x00, 0x14, 0x05, 0x01, R1, G1, B1, 0x00, Checksum]`
-   - Zone 2: `[0x00, 0x14, 0x05, 0x02, R2, G2, B2, 0x00, Checksum]`
-   - Zone 3: `[0x00, 0x14, 0x05, 0x03, R3, G3, B3, 0x00, Checksum]`
-   *(Or uniform cover logo: `[0x00, 0x14, 0x00, 0x05, R, G, B, 0x00, Checksum]`)*
+1. **Preamble**:
+   `[0x00, 0x08, 0x01, 0x01, 0x05, 0x01, 0x00, 0x00, Checksum]` (50ms delay)
+2. **Zone 1 Report**:
+   `[0x00, 0x14, 0x01, 0x01, R1, G1, B1, 0x03, Checksum]` (50ms delay)
+3. **Zone 2 Report**:
+   `[0x00, 0x14, 0x01, 0x02, R2, G2, B2, 0x03, Checksum]` (50ms delay)
+4. **Zone 3 Report**:
+   `[0x00, 0x14, 0x01, 0x03, R3, G3, B3, 0x03, Checksum]` (50ms delay)
 
-### 4.2 Base Logo (Chassis Logo - 1 Color)
-- `[0x00, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, Checksum]`
+### 3.3 Base Logo (Chassis Logo - 1 Color)
+- `[0x00, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF5]`
 - `[0x00, 0x14, 0x00, 0x00, Red, Green, Blue, 0x00, Checksum]`
 
 ---
 
-## 5. Keyboard & MagKey 3.0 Protocol (`0x05AF:0x666A`)
+## 4. Keyboard Lighting Protocol (`0x05AF:0x666A`, Interface 3)
 
-### 5.1 MagKey 3.0 Cluster (WASD Buttons)
-Dedicated control for the swappable MagKey 3.0 switch set:
-- **MagKey Static**:
-  `[0x00, 0x08, 0x01, 0x41, 0x05, Brightness, 0x01, 0x00, Checksum]`
-  `[0x00, 0x08, 0x02, R, G, B, 0x00, 0x00, Checksum]`
-  `[0x00, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0xEC]`
-  `[0x00, 0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4F]`
-- **MagKey Wave**: Mode `0x43`
-- **MagKey Neon**: Mode `0x45`
-- **Individual WASD Colors**: Handled via discrete per-key matrix addresses for `W`, `A`, `S`, and `D`.
+### 4.1 Static Mode & Global Modes
+Global effect modes are set via a 5-packet feature report sequence:
+1. **Latch Unlock Report**:
+   `[0x00, 0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4E]`
+2. **Configuration Report**:
+   `[0x00, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF5]`
+3. **Mode Report**:
+   `[0x00, 0x08, 0x02, ModeID, 10 - Brightness, Speed, Direction, 0x00, Checksum]`
+   *(For static color: `ModeID = 0x01`, `ModeID = 0x00` is backlight off)*
+4. **Color Report**:
+   `[0x00, 0x14, 0x00, 0x00, Red, Green, Blue, 0x00, Checksum]`
+5. **Latch Commit Report**:
+   `[0x00, 0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4E]`
 
-### 5.2 Per-Key Individually Addressable RGB
-Each key on the keyboard is set via streaming 65-byte interrupt OUT reports:
-- Packet Format:
-  `[0x00, 0x41, BlockIndex, (R, G, B) * 20 keys, Padding to 65 bytes]`
-- Up to 128 discrete key positions streamed in successive blocks, terminated by the latch report `[0x00, 0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4F]`.
+### 4.2 Per-Key Matrix Stream (Individually Addressable 126 Keys)
+Each key corresponds to a matrix index mapped via the `0x666A` hardware table at `0x18000F8F0`. Each entry takes 4 bytes: `[0x00, Red, Green, Blue]`.
 
-### 5.3 Global Keyboard Animation Modes
-- `0x00`: Static
-- `0x03`: Breathing
-- `0x05`: Wave
-- `0x06`: Zoom
-- `0x08`: Shifter
-- `0x12`: Neon Spectrum
-- `0x22`: Meteor
-- `0x25`: Twinkle
-- `0x26`: Ripple
-- `0x27`–`0x32`: Snake, Rainbow, Fireball, Snow, Heartbeat, Slash, Blasting, Stack, Motion Point, Dazzling, Matrix
+#### Transmission Sequence:
+1. **Stream Preamble**:
+   `[0x00, 0x12, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0xE5]`
+2. **Stream 8 Chunks via Interrupt OUT Reports (`hid_write`)**:
+   - Total buffer size: 504 bytes (126 LEDs * 4 bytes)
+   - Each chunk sent as a 65-byte packet: `[0x00] + 64_bytes_data`
+   - Inter-chunk delay: ~2ms
+3. **Stream Commit Report**:
+   `[0x00, 0x08, 0x02, 0x33, 0x05, 0x00, 0x08, 0x01, 0xB4]`
 
----
-
-## 6. Using the Tool: `predator_ctl.py`
-
-### Interactive Mode
-```bash
-python predator_ctl.py -i
-```
-
-### Scripting Examples:
-
-```bash
-# Set 7 individual zones on the Rear Lightbar:
-python predator_ctl.py --lightbar-7zones "#FF0000" "#FF7F00" "#FFFF00" "#00FF00" "#0000FF" "#4B0082" "#9400D3"
-
-# Set 3 individual zones on the Cover Logo:
-python predator_ctl.py --cover-logo-3zones "#FF0000" "#00FF00" "#0000FF"
-
-# Set Base Logo:
-python predator_ctl.py --base-logo "#00AEC7"
-
-# Set MagKey 3.0 (WASD) keys individually:
-python predator_ctl.py --magkey-wasd "#FF0000" "#00FF00" "#0000FF" "#FFFF00"
-
-# Set individual keyboard key (e.g. Esc):
-python predator_ctl.py --key esc "#FF0000"
-
-# Synchronize ALL lights across the entire laptop:
-python predator_ctl.py --all "#00AEC7"
-```
+### 4.3 MagKey 3.0 Cluster (WASD)
+- Hardware Static Mode `0x41` (MAG_STATIC) set via Opcode 0x08
+- Individual per-key coloring for `W`, `A`, `S`, `D` handled directly via matrix streaming at LED indices 17 (`W`), 16 (`A`), 22 (`S`), 27 (`D`).
 
 ---
 
-## 7. Dual-Architecture & OpenRGB SDK Bridge (Port 6742)
+## 5. Verified Hardware Mode IDs
 
-On Windows, Acer PredatorSense installs `AcerLightingService` which continuously runs `OpenRGB.exe --server` on `127.0.0.1:6742`. When this service is active, it holds exclusive locks on the USB HID devices (`0x05AF:0x666A` and `0x0D62:0xBA51`).
-
-`predator_ctl.py` provides an automatic **dual-backend architecture**:
-1. **OpenRGB SDK Backend (TCP 6742)**:
-   - Queries `127.0.0.1:6742` via the OpenRGB network protocol.
-   - Detects all 4 hardware controllers:
-     - **Device 0**: `AcerECRearLightbar Device` (7 individual LEDs)
-     - **Device 1**: `AcerECLogoLED Device` (1 base LED)
-     - **Device 2**: `AcerUSBLogo Device` (3 cover logo LEDs)
-     - **Device 3**: `AcerUSBKeyboard Device` (126 per-key LEDs including WASD)
-   - Dispatches per-LED packets (`NET_PACKET_TYPE_RGBCONTROLLER_UPDATELEDS` = 1050) and mode updates seamlessly without process conflicts.
-2. **Direct HID Backend (`hidapi`)**:
-   - If port 6742 is inactive (standalone Linux installation or `AcerLightingService` stopped), the tool automatically falls back to raw 9-byte feature reports and 65-byte streaming OUT reports directly against the USB endpoints.
-
+| Mode Name | Mode ID | Description |
+| :--- | :--- | :--- |
+| `off` | `0x00` | Backlight disabled |
+| `static` | `0x01` | Uniform static color |
+| `breathing` | `0x03` | Breathing pulse |
+| `wave` | `0x05` | Linear RGB wave |
+| `zoom` | `0x06` | Center zoom pulse |
+| `shifter` | `0x08` | Color shifting |
+| `neon` | `0x12` | Neon color spectrum |
+| `meteor` | `0x22` | Falling meteors |
+| `twinkle` | `0x25` | Twinkling stars |
+| `ripple` | `0x26` | Reactive key ripple |
+| `snake` | `0x27` | Snake line animation |
+| `rainbow` | `0x28` | Multi-color rainbow |
+| `fireball` | `0x29` | Fireball burst |
+| `snow` | `0x2A` | Falling snow |
+| `heartbeat` | `0x2B` | Double pulse heartbeat |
+| `matrix` | `0x31` | Digital rain matrix |
+| `mag_static` | `0x41` | Dedicated WASD MagKey static |
+| `mag_wave` | `0x43` | Dedicated WASD MagKey wave |
+| `mag_neon` | `0x45` | Dedicated WASD MagKey neon |

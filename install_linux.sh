@@ -53,15 +53,22 @@ sudo tee "$UDEV_RULE_FILE" > /dev/null << 'EOF'
 # Sunrex RGB Keyboard (VID: 05af, PID: 666a)
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="05af", ATTRS{idProduct}=="666a", MODE="0666", TAG+="uaccess"
 
-# Darfon Rear Lightbar, Logo, and Accent Ring (VID: 0d62, PID: ba51)
+# Darfon Cover Logo (VID: 0d62, PID: ba51)
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0d62", ATTRS{idProduct}=="ba51", MODE="0666", TAG+="uaccess"
+
+# EC Chassis Lighting (Rear Lightbar & Base Logo)
+ACTION=="add", SUBSYSTEM=="platform", KERNEL=="predator-lighting", RUN+="/bin/chmod 0666 /sys/devices/platform/predator-lighting/lightbar /sys/devices/platform/predator-lighting/lightbar_mode /sys/devices/platform/predator-lighting/base_logo"
 EOF
 
 sudo udevadm control --reload-rules
 sudo udevadm trigger
 echo "[+] Udev rules applied successfully."
 
-# 4. Create symlink in /usr/local/bin
+# 4. Install and load predator_lighting kernel module (Rear Lightbar & Base Logo)
+echo "[*] Setting up predator_lighting kernel module..."
+bash "$SCRIPT_DIR/scripts/install-module.sh"
+
+# 5. Create symlink in /usr/local/bin
 if command -v uv &>/dev/null && [ -f "$HOME/.local/bin/predator-lights" ]; then
     sudo ln -sf "$HOME/.local/bin/predator-lights" /usr/local/bin/predator-lights
 else
