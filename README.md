@@ -11,6 +11,9 @@ A complete reverse-engineered hardware control suite and cross-platform CLI tool
 
 ## Features
 
+- **Interactive Terminal User Interface (TUI)**: Beautiful full-screen TUI with real-time chassis layout visualizer, clickable zone pickers, color presets, brightness sliders, and animation selectors.
+- **Wallpaper Color Synchronization (pywal / Pillow)**: Automatically extracts color palettes from your active desktop wallpaper and seamlessly applies harmonized gradients across all laptop lighting zones with a single click or command (`--wallpaper`).
+- **Single-Step Installation**: One-click / one-command installers for both Linux (`sudo ./install.sh`) and Windows (`install.bat`).
 - **Rear Exhaust Lightbar**: Full independent control over all **7 physical lighting zones** (Far Left to Far Right) or uniform solid/effect modes.
 - **Rear Cover Logo (Predator Shield)**: Full independent control over all **3 physical zones** (Left Wing, Center Crown, Right Wing).
 - **Base / Chassis Logo**: Single-zone dedicated color control.
@@ -118,70 +121,70 @@ sequenceDiagram
 - Linux kernel headers (for building the EC kernel module on Linux)
 - Windows 10/11 or modern Linux distribution (Ubuntu/Debian, Fedora, Arch, etc.)
 
-### Linux Setup
+### Linux Setup (Single Step)
 
-1. **Install Dependencies and Kernel Driver**:
-   Run the all-in-one setup script:
-   ```bash
-   chmod +x install_linux.sh
-   ./install_linux.sh
-   ```
-
-   To manually install or rebuild the `predator_lighting` kernel module:
-   ```bash
-   sudo bash scripts/install-module.sh
-   ```
-
-   The installation script automatically:
-   - Builds `predator_lighting.ko` against your running kernel and installs it to `/lib/modules/$(uname -r)/extra/`.
-   - Adds `predator_lighting` to `/etc/modules-load.d/predator_lighting.conf` for auto-load on boot.
-   - Installs udev rules in `/etc/udev/rules.d/98-predator-lighting.rules` and `/etc/udev/rules.d/99-acer-predator-lighting.rules` granting unprivileged user access to both USB HID interfaces and `/sys/devices/platform/predator-lighting/*`.
-   - Sets up Python dependencies via `uv` or `pip`.
-
-2. **Verify Module Loading**:
-   ```bash
-   lsmod | grep predator_lighting
-   ls -la /sys/devices/platform/predator-lighting/
-   ```
-
-### Windows Setup
-
-Run the automated installer:
-```bat
-install_windows.bat
-```
-Or via PowerShell:
-```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.\install_windows.ps1
-```
-The installer automatically:
-1. Verifies Python 3 installation.
-2. Installs required Python libraries: `pip install -r requirements.txt`.
-3. Creates a quick launcher wrapper `predator-lights.bat`.
-4. Opens the interactive lighting menu.
-
-### Quick Install with `uv`
-
-If you use [uv](https://github.com/astral-sh/uv), you can run or install directly:
+Run the automated one-step installer:
 ```bash
-# Install globally as a CLI tool:
-uv tool install --editable .
-
-# Or run instantly:
-uv run predator-lights -i
+chmod +x install.sh
+sudo ./install.sh
 ```
+
+The installer completely automates:
+1. Installing system dependencies (`hidapi`, `python3`, `linux-headers`).
+2. Configuring Python environment and libraries (`hidapi`, `pywal`, `pillow`, `textual`, `rich`).
+3. Configuring udev rules for unprivileged access to USB HID and sysfs platform devices.
+4. Compiling and loading the `predator_lighting` ACPI/WMI Embedded Controller driver.
+5. Creating the global command `/usr/local/bin/predator-lights`.
+
+### Windows Setup (Single Step)
+
+Run or double-click the one-step installer:
+```bat
+install.bat
+```
+*(Or via PowerShell: `.\install.bat`)*
+
+The installer completely automates:
+1. Verifying Python 3 installation.
+2. Upgrading pip and installing all dependencies (`hidapi`, `openrgb-python`, `pywal`, `pillow`, `textual`, `rich`, `windows-curses`).
+3. Creating the command launcher `predator-lights.bat`.
+4. Prompting to launch the graphical TUI.
 
 ---
 
 ## Usage
 
-### 1. Interactive Menu
-Launch the guided CLI interface:
+### 1. Terminal User Interface (TUI)
+Simply run without arguments (or with `--tui`):
 ```bash
-python predator_ctl.py -i
-# Or using the shortcut on Windows:
-predator-lights.bat
+predator-lights
+# Or:
+python predator_ctl.py
+```
+*(On Windows: run `predator-lights.bat`)*
+
+The full-screen TUI provides:
+- **Chassis Visualization**: Live Unicode color blocks representing the Rear Lightbar (7Z), Cover Logo (3Z), Keyboard (4Z), and Base Logo.
+- **One-Click Presets**: Predator Teal, Cyber Red, Matrix Green, Amber Gold, Deep Purple, Ice White, Off.
+- **Wallpaper Sync**: 1-click wallpaper palette extraction and lighting adaptation.
+- **Individual Zone Pickers**: Full customization for all 15 discrete physical lighting segments.
+- **Animation Controls**: Speed and hardware animation mode selectors.
+
+### 2. Wallpaper Lighting Sync (pywal / Pillow)
+Synchronize all lighting on the laptop with your active desktop wallpaper:
+```bash
+# Auto-detects active wallpaper (GNOME, KDE Plasma, Sway/Hyprland, feh, or Windows):
+predator-lights --wallpaper
+
+# Or specify any custom image or wallpaper:
+predator-lights --wallpaper /path/to/wallpaper.jpg
+```
+This automatically extracts dominant accent colors using `pywal` (or Pillow quantization fallback) and sets a harmonized colorway across the 4-zone keyboard, 7-zone rear lightbar gradient, 3-zone cover logo, and base logo!
+
+### 3. Interactive Text Menu
+If you prefer a lightweight numbered text menu instead of the TUI:
+```bash
+predator-lights --cli
 ```
 
 ```text
@@ -287,13 +290,16 @@ predator-sense-reverse-eng/
 │   └── predator_lighting.c                  # Linux WMI/EC platform driver for rear lightbar & base logo
 ├── scripts/
 │   └── install-module.sh                    # Automated kernel module build, install, & udev setup script
+├── install.sh                               # Single-step automated Linux installer
+├── install.bat                              # Single-step automated Windows installer
+├── install_linux.sh                         # Linux setup compatibility forwarder
+├── install_windows.bat                      # Windows setup compatibility forwarder
 ├── predator_ctl.py                          # Unified CLI controller with dual-backend and sysfs support
+├── predator_tui.py                          # Full-screen interactive Terminal User Interface (Textual)
+├── wallpaper_sync.py                        # Wallpaper color extraction & theme generator (pywal / Pillow)
 ├── predator_lights.py                       # Low-level direct HID module reference
-├── install_windows.bat                      # Automated Windows batch setup script
-├── install_windows.ps1                      # Windows PowerShell installation script
-├── install_linux.sh                         # Linux setup script with module & udev deployment
-├── requirements.txt                         # Python dependencies (hidapi, openrgb-python)
-├── test_lighting.py                         # Test suite for lighting commands and sysfs formats
+├── requirements.txt                         # Python dependencies
+├── test_lighting.py                         # Test suite for lighting commands, sysfs formats, & wallpaper sync
 ├── .gitignore                               # Git ignore configuration
 └── README.md                                # Project documentation
 ```

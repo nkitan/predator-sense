@@ -15,10 +15,14 @@ authors = [
 dependencies = [
     "hidapi>=0.14.0",
     "openrgb-python>=0.3.6",
+    "pywal>=3.3.0",
+    "pillow>=9.0.0",
+    "textual>=0.80.0",
+    "rich>=13.0.0",
 ]
 
 [project.scripts]
 predator-lights = "predator_ctl:main"
 
 [tool.hatch.build.targets.wheel]
-only-include = ["predator_ctl.py", "predator_lights.py"]
+only-include = ["predator_ctl.py", "predator_lights.py", "wallpaper_sync.py", "predator_tui.py"]

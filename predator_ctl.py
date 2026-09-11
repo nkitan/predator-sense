@@ -1270,6 +1270,36 @@ class PredatorLighting:
         self.set_base_logo(r, g, b, brightness=brightness)
         print(f"[+] All laptop lighting zones synchronized to RGB({r}, {g}, {b})!")
 
+    def sync_wallpaper(self, wallpaper_path: Optional[str] = None, brightness: Optional[int] = None, preview: bool = True) -> bool:
+        """
+        Extracts dominant colors from the current desktop wallpaper (or specified image)
+        using pywal/Pillow, and maps them across the laptop's lights (Keyboard 4 Zones,
+        Rear Lightbar 7 Zones, Cover Logo 3 Zones, Base Logo).
+        """
+        import wallpaper_sync
+
+        theme = wallpaper_sync.create_lighting_theme_from_wallpaper(wallpaper_path)
+        wp_name = os.path.basename(theme["wallpaper"])
+
+        if preview:
+            print(f"\n[+] Synchronizing lighting with wallpaper: {theme['wallpaper']}")
+            print("  Palette:")
+            for i, c in enumerate(theme["palette"][:8]):
+                print(f"    {wallpaper_sync.render_swatch(c, f'C{i}')}")
+            print()
+
+        # Apply to cover logo first (Darfon logo controller safety)
+        self.set_cover_logo_3zones(theme["cover_logo_zones"], brightness=brightness)
+        # Apply to keyboard 4 zones
+        self.set_keyboard_zones(theme["keyboard_zones"], brightness=brightness)
+        # Apply to rear lightbar 7 zones
+        self.set_lightbar_7zones(theme["lightbar_zones"], brightness=brightness)
+        # Apply to base logo
+        self.set_base_logo(*theme["base_logo"], brightness=brightness)
+
+        print(f"[+] All laptop lighting synced to wallpaper '{wp_name}' successfully!")
+        return True
+
 
 def interactive_cli(brightness=None):
     print("=" * 68)
@@ -1379,11 +1409,22 @@ def interactive_cli(brightness=None):
             c = input("Enter Unified Sync Color [#RRGGBB]: ").strip() or "#00AEC7"
             r, g, b = parse_color(c)
             pl.set_all(r, g, b)
+        elif choice == "15":
+            wp = input("Enter Wallpaper Image Path (leave empty for auto-detect): ").strip()
+            pl.sync_wallpaper(wp if wp else None)
+        elif choice == "16":
+            try:
+                import predator_tui
+                predator_tui.run_tui(pl)
+            except Exception as e:
+                print(f"[!] Could not start TUI: {e}")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Acer Predator Helios 16 (PH16-72) Full Lighting Suite")
     parser.add_argument("--all", help="Sync all zones (Keyboard, 7 Lightbar zones, Logos) to one color")
+    parser.add_argument("--wallpaper", "--sync-wallpaper", nargs="?", const="", default=None, metavar="PATH",
+                        help="Sync all lights with active wallpaper (or specified image) using pywal/Pillow")
     parser.add_argument("--lightbar", help="Set uniform color for all 7 rear lightbar zones")
     parser.add_argument("--lightbar-7zones", nargs=7, help="Set 7 lightbar zones: Z1 Z2 Z3 Z4 Z5 Z6 Z7")
     parser.add_argument("--lightbar-mode", help="Set rear lightbar mode (breathing, wave, zoom, neon)")
@@ -1399,18 +1440,31 @@ def main():
     parser.add_argument("--key", nargs=2, metavar=("KEY", "COLOR"), help="Set individual key color (e.g. --key esc '#FF0000')")
     parser.add_argument("--brightness", type=int, choices=range(11), default=None, help="Brightness 0-10 (retained between commands; initial default 9)")
     parser.add_argument("--speed", type=int, default=5, help="Speed 1-9 (default: 5)")
-    parser.add_argument("--interactive", "-i", action="store_true", help="Launch interactive menu")
+    parser.add_argument("--tui", action="store_true", help="Launch full-screen Terminal User Interface (TUI)")
+    parser.add_argument("--cli", action="store_true", help="Launch interactive text menu instead of TUI")
+    parser.add_argument("--interactive", "-i", action="store_true", help="Launch interactive menu or TUI")
 
     args = parser.parse_args()
 
-    if args.interactive or len(sys.argv) == 1:
+    if args.tui or (len(sys.argv) == 1 and sys.stdin.isatty() and not args.cli):
+        try:
+            import predator_tui
+            pl = PredatorLighting(brightness=args.brightness)
+            predator_tui.run_tui(pl)
+            return
+        except Exception as e:
+            print(f"[*] Falling back to text menu (TUI not available: {e})")
+            interactive_cli(args.brightness)
+            return
+
+    if args.interactive or (len(sys.argv) == 1 and args.cli):
         interactive_cli(args.brightness)
         return
 
     pl = PredatorLighting(brightness=args.brightness)
 
     has_command = any([
-        args.all, args.lightbar, args.lightbar_7zones, args.lightbar_mode,
+        args.all, args.wallpaper is not None, args.lightbar, args.lightbar_7zones, args.lightbar_mode,
         args.cover_logo, args.cover_logo_3zones, args.cover_logo_mode,
         args.base_logo, args.magkey, args.magkey_wasd,
         args.keyboard, args.kb_zones, args.kb_mode, args.key
@@ -1419,6 +1473,10 @@ def main():
     if args.brightness is not None and not has_command:
         print(f"[+] Brightness updated to {args.brightness}/10 across all devices.")
         return
+
+    if args.wallpaper is not None:
+        wp_target = args.wallpaper if args.wallpaper != "" else None
+        pl.sync_wallpaper(wp_target, brightness=args.brightness)
 
     if args.all:
         r, g, b = parse_color(args.all)

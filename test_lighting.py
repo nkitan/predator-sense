@@ -181,6 +181,41 @@ class LightingTests(unittest.TestCase):
             preamble_kept = mock_dev.send_feature.call_args_list[0][0][0]
             self.assertEqual(preamble_kept[1:8], bytes([0x08, 0x01, 0x01, 0x05, 50, 0x01, 0x00]))
 
+    def test_wallpaper_sync_creates_complete_lighting_theme(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            from PIL import Image
+            img_path = Path(tmp) / "test_wp.png"
+            # Create a simple test image
+            im = Image.new("RGB", (64, 64), color=(0, 174, 199))
+            im.save(img_path)
+
+            import wallpaper_sync
+            theme = wallpaper_sync.create_lighting_theme_from_wallpaper(str(img_path))
+            self.assertEqual(len(theme["keyboard_zones"]), 4)
+            self.assertEqual(len(theme["lightbar_zones"]), 7)
+            self.assertEqual(len(theme["cover_logo_zones"]), 3)
+            self.assertEqual(len(theme["base_logo"]), 3)
+
+            # Test sync_wallpaper call on PredatorLighting
+            with patch.object(ctl, 'OpenRGBBackend') as orgb, \
+                 patch.object(ctl, 'HIDBackend') as hid_backend, \
+                 patch.object(ctl.time, 'sleep'):
+                orgb.return_value.is_available.return_value = False
+                mock_dev = MagicMock()
+                hid_backend.return_value.open_device.return_value = mock_dev
+
+                bar_file = Path(tmp) / 'lightbar'
+                bar_file.write_text("5 000000 000000 000000 000000 000000 000000 000000\n")
+                base_file = Path(tmp) / 'base_logo'
+                base_file.write_text("5 00aec7\n")
+
+                with patch.object(ctl, 'SYSFS_LIGHTBAR', bar_file), \
+                     patch.object(ctl, 'SYSFS_BASE_LOGO', base_file):
+                    pl = ctl.PredatorLighting(state_path=Path(tmp) / "settings.json")
+                    self.assertTrue(pl.sync_wallpaper(str(img_path), preview=False))
+                    self.assertTrue(bar_file.exists())
+                    self.assertTrue(base_file.exists())
+
 
 if __name__ == '__main__':
     unittest.main()
