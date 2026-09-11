@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, MagicMock
 
 import predator_ctl as ctl
 
@@ -147,6 +147,39 @@ class LightingTests(unittest.TestCase):
                 pl.set_keyboard_static(255, 255, 0)
                 # Keyboard brightness must still be 6
                 self.assertEqual(pl.get_device_brightness('keyboard'), 6)
+
+    def test_cover_logo_direct_hid_brightness_scaling(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(ctl, 'OpenRGBBackend') as orgb, \
+             patch.object(ctl, 'HIDBackend') as hid_backend_cls, \
+             patch.object(ctl.time, 'sleep'):
+            orgb.return_value.is_available.return_value = False
+            mock_dev = MagicMock()
+            hid_backend_cls.return_value.open_device.return_value = mock_dev
+            state = Path(tmp) / 'settings.json'
+
+            pl = ctl.PredatorLighting(state_path=state)
+            # Set with brightness 10 (100% -> 100 in preamble)
+            self.assertTrue(pl.set_cover_logo_uniform(0, 174, 199, brightness=10))
+
+            # Verify preamble report sent to dev.send_feature
+            # Expected preamble: [0x00, 0x08, 0x01, 0x01, 0x05, 100, 0x01, 0x00, 0x8B]
+            preamble = mock_dev.send_feature.call_args_list[0][0][0]
+            self.assertEqual(preamble[0], 0x00)
+            self.assertEqual(preamble[1:8], bytes([0x08, 0x01, 0x01, 0x05, 100, 0x01, 0x00]))
+            self.assertEqual(preamble[8], ctl.calc_checksum([0x08, 0x01, 0x01, 0x05, 100, 0x01, 0x00]))
+
+            # Set with brightness 5 (50% -> 50 in preamble)
+            mock_dev.send_feature.reset_mock()
+            self.assertTrue(pl.set_cover_logo_uniform(255, 0, 0, brightness=5))
+            preamble50 = mock_dev.send_feature.call_args_list[0][0][0]
+            self.assertEqual(preamble50[1:8], bytes([0x08, 0x01, 0x01, 0x05, 50, 0x01, 0x00]))
+
+            # Set color without explicit brightness -> keeps 5 (50%)
+            mock_dev.send_feature.reset_mock()
+            self.assertTrue(pl.set_cover_logo_uniform(0, 255, 0))
+            preamble_kept = mock_dev.send_feature.call_args_list[0][0][0]
+            self.assertEqual(preamble_kept[1:8], bytes([0x08, 0x01, 0x01, 0x05, 50, 0x01, 0x00]))
 
 
 if __name__ == '__main__':

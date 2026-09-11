@@ -62,7 +62,7 @@ The rear predator cover logo features 3 individually addressable segments:
 
 #### Packet Sequence:
 1. **Preamble**:
-   `[0x00, 0x08, 0x01, 0x01, 0x05, 0x01, 0x00, 0x00, Checksum]` (50ms delay)
+   `[0x00, 0x08, 0x01, 0x01, 0x05, Brightness (0..100), 0x01, 0x00, Checksum]` (50ms delay)
 2. **Zone 1 Report**:
    `[0x00, 0x14, 0x01, 0x01, R1, G1, B1, 0x03, Checksum]` (50ms delay)
 3. **Zone 2 Report**:

@@ -864,8 +864,11 @@ class PredatorLighting:
             dev.write(bytes(init_pkt))
             time.sleep(0.01)
 
-            # Preamble report
-            dev.send_feature(make_9byte_report([0x08, 0x01, 0x01, 0x05, 0x01, 0x00, 0x00]))
+            # Darfon hardware brightness: 0..100 scale (active_b is 0..10)
+            b_byte = min(100, max(0, int(round(active_b * 10))))
+
+            # Preamble report: [0x08, 0x01, 0x01, 0x05, brightness(0..100), 0x01, 0x00]
+            dev.send_feature(make_9byte_report([0x08, 0x01, 0x01, 0x05, b_byte, 0x01, 0x00]))
             time.sleep(0.05)
 
             for idx, (r, g, b) in enumerate(zones, start=1):
@@ -873,7 +876,7 @@ class PredatorLighting:
                 dev.send_feature(make_9byte_report([0x14, 0x01, idx, r, g, b, 0x03]))
                 time.sleep(0.05)
 
-            print(f"[+] Cover Logo 3 zones set via Direct HID: Z1(Left)={zones[0]}, Z2(Center)={zones[1]}, Z3(Right)={zones[2]}")
+            print(f"[+] Cover Logo 3 zones set via Direct HID: Z1(Left)={zones[0]}, Z2(Center)={zones[1]}, Z3(Right)={zones[2]} (brightness={active_b}/10)")
             return True
         finally:
             dev.close()
@@ -910,10 +913,11 @@ class PredatorLighting:
             dev.write(bytes(init_pkt))
             time.sleep(0.01)
 
-            dev.send_feature(make_9byte_report([0x08, 0x00, 0x02, 0x05, speed, active_b, 0x01]))
+            b_byte = min(100, max(0, int(round(active_b * 10))))
+            dev.send_feature(make_9byte_report([0x08, 0x00, 0x02, 0x05, speed, b_byte, 0x01]))
             time.sleep(0.02)
-            dev.send_feature(make_9byte_report([0x14, 0x00, 0x05, mode_id, speed, active_b, 0x00]))
-            print(f"[+] Cover Logo effect mode set to '{mode_name}' (ID: {hex(mode_id)})")
+            dev.send_feature(make_9byte_report([0x14, 0x00, 0x05, mode_id, speed, b_byte, 0x00]))
+            print(f"[+] Cover Logo effect mode set to '{mode_name}' (ID: {hex(mode_id)}, brightness={active_b}/10)")
             return True
         finally:
             dev.close()
