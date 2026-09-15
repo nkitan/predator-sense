@@ -96,7 +96,7 @@ MATRIX_INDICES_666A = [
     61, 60, -1, 64, 57, 62, 67, 66, 65, 70, 63, 68, 73, 72, 83, -1,
     69, 74, 91, 78, 89, 88, 93, -1, -1, 84, 94, -1, -1, -1, -1, 90,
     95, -1, -1, 98, 100, 99, 101, 108, 96, 102, 97, 114, 107, 106, 105, 104,
-    103, -1, 113, 112, 111, 110, 109, -1, 119, -1, 117, 116, 115, -1, -1, 0
+    103, -1, 113, 112, 111, 110, 109, -1, 119, -1, 117, 116, 115, -1, -1, -1
 ]
 
 # Mapping friendly key names to internal LED index (0..121)
@@ -596,6 +596,17 @@ class CtypesHIDHandle:
             self.handle = None
 
 
+def _kb_b_inv(ui_level: int) -> int:
+    """Convert UI brightness 0-10 to keyboard hardware b_inv value.
+    Confirmed working hardware steps: b_inv=0 (max), b_inv=1 (mid-high), b_inv=2 (mid).
+    Values 3-4 had no measurable effect on hardware. Map UI 0-10 to b_inv 0-2.
+      ui=10 → b_inv=0 (brightest)
+      ui=5  → b_inv=1
+      ui=0  → b_inv=2 (dimmest, not off — use RGB(0,0,0) for off)
+    """
+    return min(2, round((10 - ui_level) * 2 / 10))
+
+
 # =========================================================================
 # MAIN PREDATOR LIGHTING CONTROLLER
 # =========================================================================
@@ -611,6 +622,10 @@ class PredatorLighting:
         self.lightbar_brightness = None
         self.cover_logo_brightness = None
         self.base_logo_brightness = None
+        # Last keyboard static color — used by apply_brightness to re-send color
+        self._kb_r: int = 255
+        self._kb_g: int = 255
+        self._kb_b: int = 255
         self._load_state()
         if brightness is not None:
             self._brightness(brightness)
@@ -668,7 +683,7 @@ class PredatorLighting:
     def apply_brightness(self, value: int):
         """Sets master brightness (0-10) and actively applies it across all physical hardware."""
         self._brightness(value)
-        # 1. Rear Lightbar
+        # 1. Rear Lightbar (EC sysfs — accepts 0-10 directly)
         if SYSFS_LIGHTBAR.exists():
             try:
                 cur = SYSFS_LIGHTBAR.read_text().strip().split()
@@ -677,7 +692,7 @@ class PredatorLighting:
                     SYSFS_LIGHTBAR.write_text(f"{value} " + " ".join(colors) + "\n")
             except Exception:
                 pass
-        # 2. Base Logo
+        # 2. Base Logo (EC sysfs — accepts 0-10 directly)
         if SYSFS_BASE_LOGO.exists():
             try:
                 cur = SYSFS_BASE_LOGO.read_text().strip().split()
@@ -686,20 +701,21 @@ class PredatorLighting:
                     SYSFS_BASE_LOGO.write_text(f"{value} {color}\n")
             except Exception:
                 pass
-        # 3. Keyboard & MagKey
+        # 3. Keyboard — re-send stored color then activate static mode at new brightness
         dev = self.backend.open_device(KEYBOARD_VID, KEYBOARD_PID, interface_num=KEYBOARD_INTERFACE, usage_page=KEYBOARD_USAGE_PAGE)
         if dev:
             try:
-                b_inv = max(0, min(10, 10 - value))
+                b_inv = _kb_b_inv(value)
                 dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
                 dev.send_feature(make_9byte_report([0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]))
+                dev.send_feature(make_9byte_report([0x14, 0x00, 0x00, self._kb_r, self._kb_g, self._kb_b, 0x00]))
                 dev.send_feature(make_9byte_report([0x08, 0x02, 0x01, b_inv, 0x05, 0x00, 0x00]))
                 dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
             except Exception:
                 pass
             finally:
                 dev.close()
-        # 4. Cover Logo (Darfon)
+        # 4. Cover Logo (Darfon — scaled 0-255)
         dev_d = self.backend.open_device(DARFON_VID, DARFON_PID, interface_num=DARFON_INTERFACE, usage_page=DARFON_USAGE_PAGE)
         if dev_d:
             try:
@@ -1045,7 +1061,8 @@ class PredatorLighting:
             time.sleep(0.002)
 
         # 3. Commit feature report
-        commit = [0x08, 0x02, 0x33, 10 - active_b, 0x00, 0x08, 0x01]
+        b_inv = _kb_b_inv(active_b)
+        commit = [0x08, 0x02, 0x33, b_inv, 0x00, 0x08, 0x01]
         dev.send_feature(make_9byte_report(commit))
 
     def set_keyboard_static(self, r: int, g: int, b: int, brightness: Optional[int] = None):
@@ -1071,17 +1088,18 @@ class PredatorLighting:
             print("[!] Failed to open Keyboard (VID: 0x05AF, PID: 0x666A, Interface: 3)")
             return False
         try:
-            # b_inv: brightness 10 (max) -> 0x00, brightness 9 -> 0x01, ... 1 -> 0x09, 0 -> 0x0A
-            b_inv = max(0, min(10, 10 - active_b))
+            b_inv = _kb_b_inv(active_b)
+            # Store color so apply_brightness can replay it
+            self._kb_r, self._kb_g, self._kb_b = r, g, b
             # 1. Unlock / latch report (0xB1)
             dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
-            # 2. Config report (0x08, 0x02, 0x00) — enter configuration mode
+            # 2. Enter configuration mode
             dev.send_feature(make_9byte_report([0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]))
-            # 3. Static mode opcode 0x01 in Sunrex firmware, b_inv for brightness
-            dev.send_feature(make_9byte_report([0x08, 0x02, 0x01, b_inv, 0x05, 0x00, 0x00]))
-            # 4. Color report — sets R/G/B for the static mode
+            # 3. Color report MUST come before mode activation — firmware renders on activation
             dev.send_feature(make_9byte_report([0x14, 0x00, 0x00, r, g, b, 0x00]))
-            # 5. Commit / latch (0xB1) — saves static mode into firmware non-volatile memory
+            # 4. Activate static mode (opcode 0x01) with brightness — this triggers the visual update
+            dev.send_feature(make_9byte_report([0x08, 0x02, 0x01, b_inv, 0x05, 0x00, 0x00]))
+            # 5. Commit / latch (0xB1)
             dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
 
             msg = f"[+] Keyboard set to RGB({r}, {g}, {b})"
@@ -1116,7 +1134,7 @@ class PredatorLighting:
             print("[!] Failed to open Keyboard (VID: 0x05AF, PID: 0x666A, Interface: 3)")
             return False
         try:
-            b_inv = 10 - active_b
+            b_inv = _kb_b_inv(active_b)
             dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
             dev.send_feature(make_9byte_report([0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]))
             dev.send_feature(make_9byte_report([0x08, 0x02, mode_id, b_inv, speed, direction, 0x00]))
@@ -1237,8 +1255,11 @@ class PredatorLighting:
         finally:
             dev.close()
 
-    def set_magkey_cluster(self, r: int, g: int, b: int, mode: str = "static", brightness: Optional[int] = None):
-        """Sets all MagKey 3.0 buttons (WASD) together via Sunrex dedicated MAG firmware mode."""
+    def set_magkey_individual(self, w: Tuple[int,int,int], a: Tuple[int,int,int], s: Tuple[int,int,int], d: Tuple[int,int,int], brightness: Optional[int] = None):
+        """Sets individual distinct colors on the MagKey 3.0 (W, A, S, D) via per-key matrix streaming.
+        Uses preamble 0x13 (MagKey) with regular matrix buffer — only WASD slots are populated
+        so the firmware only updates those 4 keys without touching the rest of the keyboard.
+        """
         if brightness is not None:
             if type(brightness) is not int or not 0 <= brightness <= 10:
                 raise ValueError('Brightness must be an integer from 0 to 10')
@@ -1251,23 +1272,13 @@ class PredatorLighting:
         if self.orgb.is_available() and 'keyboard' in self.orgb.devices:
             dev = self.orgb.devices['keyboard']
             from openrgb.utils import RGBColor
-            col = RGBColor(r, g, b)
-            for m in dev.modes:
-                if m.name.upper() == 'MAG_STATIC':
-                    try:
-                        m.colors = [col]
-                        dev.set_mode(m)
-                        dev.save_mode()
-                    except Exception:
-                        pass
-                    break
             dev.set_mode(0)
-            wasd_indices = [17, 16, 22, 27]
-            for idx in wasd_indices:
+            wasd_map = [(17, w), (16, a), (22, s), (27, d)]
+            for idx, col in wasd_map:
                 if idx < len(dev.colors):
-                    dev.colors[idx] = col
+                    dev.colors[idx] = RGBColor(*(round(v * active_b / 10) for v in col))
             dev.show(fast=True, force=True)
-            print(f"[+] MagKey 3.0 Cluster (WASD) set to RGB({r}, {g}, {b}) via OpenRGB")
+            print(f"[+] MagKey WASD set via OpenRGB")
             return True
 
         dev = self.backend.open_device(KEYBOARD_VID, KEYBOARD_PID, interface_num=KEYBOARD_INTERFACE, usage_page=KEYBOARD_USAGE_PAGE)
@@ -1275,42 +1286,74 @@ class PredatorLighting:
             print("[!] Failed to open Keyboard (VID: 0x05AF, PID: 0x666A, Interface: 3)")
             return False
         try:
-            b_inv = max(0, min(10, 10 - active_b))
-            mode_byte = 0x41 if mode == "static" else KEYBOARD_MODES.get(f"mag_{mode}", 0x41)
-            # Set MAG hardware mode in firmware
-            dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
-            dev.send_feature(make_9byte_report([0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]))
-            dev.send_feature(make_9byte_report([0x08, 0x02, mode_byte, b_inv, 0x05, 0x00, 0x00]))
-            dev.send_feature(make_9byte_report([0x14, 0x00, 0x00, r, g, b, 0x00]))
-            dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
-            print(f"[+] MagKey 3.0 Cluster (WASD) set to RGB({r}, {g}, {b})")
+            # Build a sparse 504-byte matrix with only WASD slots filled.
+            # WASD key_ids: W=17(slot 12), A=16(slot 19), S=22(slot 25), D=27(slot 38)
+            buf = bytearray(504)
+            for key_name, col in [('w', w), ('a', a), ('s', s), ('d', d)]:
+                key_id = KEY_NAME_MAP.get(key_name)
+                if key_id is not None:
+                    slot = KEY_TO_SLOT_666A.get(key_id)
+                    if slot is not None and slot * 4 + 3 < len(buf):
+                        buf[slot*4 + 0] = 0x00
+                        buf[slot*4 + 1] = col[0]
+                        buf[slot*4 + 2] = col[1]
+                        buf[slot*4 + 3] = col[2]
+            # Stream via MagKey preamble (0x13) — only updates MagKey-controlled slots
+            self._stream_keyboard_matrix(dev, buf, is_mag=True, brightness=active_b)
+            print(f"[+] MagKey 3.0 WASD individual colors set (brightness={active_b}/10)")
             return True
         finally:
             dev.close()
 
-    def set_magkey_individual(self, w: Tuple[int,int,int], a: Tuple[int,int,int], s: Tuple[int,int,int], d: Tuple[int,int,int], default_rgb: Optional[Tuple[int,int,int]] = None, brightness: Optional[int] = None):
-        """Sets individual distinct colors on the MagKey buttons: W, A, S, and D."""
-        def_col = default_rgb or (0, 174, 199)
-        return self.set_per_key_colors({
-            "w": w,
-            "a": a,
-            "s": s,
-            "d": d
-        }, default_rgb=def_col, brightness=brightness)
+    def set_magkey_cluster(self, r: int, g: int, b: int, brightness: Optional[int] = None):
+        """Sets all MagKey 3.0 buttons (WASD) to the same color via mag_static firmware mode.
+        Uses the mag_static feature-report (opcode 0x41) which controls only WASD
+        without streaming and without corrupting the regular keyboard mode.
+        """
+        if brightness is not None:
+            if type(brightness) is not int or not 0 <= brightness <= 10:
+                raise ValueError('Brightness must be an integer from 0 to 10')
+            self.keyboard_brightness = brightness
+            self._save_state()
+            active_b = brightness
+        else:
+            active_b = self.get_device_brightness('keyboard')
+
+        if self.orgb.is_available() and 'keyboard' in self.orgb.devices:
+            return self.set_magkey_individual((r,g,b),(r,g,b),(r,g,b),(r,g,b), brightness=brightness)
+
+        dev = self.backend.open_device(KEYBOARD_VID, KEYBOARD_PID, interface_num=KEYBOARD_INTERFACE, usage_page=KEYBOARD_USAGE_PAGE)
+        if not dev:
+            print("[!] Failed to open Keyboard (VID: 0x05AF, PID: 0x666A, Interface: 3)")
+            return False
+        try:
+            b_inv = _kb_b_inv(active_b)
+            # mag_static (0x41): firmware mode that sets a static color for WASD only
+            dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
+            dev.send_feature(make_9byte_report([0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]))
+            dev.send_feature(make_9byte_report([0x14, 0x00, 0x00, r, g, b, 0x00]))
+            dev.send_feature(make_9byte_report([0x08, 0x02, 0x41, b_inv, 0x05, 0x00, 0x00]))
+            dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
+            print(f"[+] MagKey 3.0 WASD set to RGB({r},{g},{b}) via mag_static (brightness={active_b}/10)")
+            return True
+        finally:
+            dev.close()
 
     # =========================================================================
     # GLOBAL SYNCHRONIZATION
     # =========================================================================
 
     def set_all(self, r: int, g: int, b: int, brightness: Optional[int] = None):
-        """Sets ALL lighting on the laptop (Keyboard, Rear Lightbar 7 Zones, Cover Logo 3 Zones, Base Logo) to one color."""
+        """Sets ALL lighting on the laptop (Keyboard, MagKey WASD, Rear Lightbar 7 Zones, Cover Logo 3 Zones, Base Logo) to one color."""
         if brightness is not None:
             self._brightness(brightness)
+        # MagKey first — mag_static mode doesn't affect keyboard, but run it first
+        # so keyboard_static (sent last) is the final mode command on the Sunrex MCU.
+        self.set_magkey_cluster(r, g, b, brightness=brightness)
         self.set_keyboard_static(r, g, b, brightness=brightness)
-        # set_cover_logo_3zones must come BEFORE set_lightbar and set_base_logo because they
-        # all share the same Darfon 0D62:BA51 device. Sending lightbar/base_logo packets
-        # immediately after logo packets would corrupt the logo state. Each call opens/closes
-        # the device independently, so ordering matters.
+        # set_cover_logo_uniform must come BEFORE set_lightbar and set_base_logo because they
+        # all share the same Darfon 0D62:BA51 device. Each call opens/closes independently,
+        # so ordering matters to avoid corrupting logo state.
         self.set_cover_logo_uniform(r, g, b, brightness=brightness)
         self.set_lightbar_uniform(r, g, b, brightness=brightness)
         self.set_base_logo(r, g, b, brightness=brightness)

@@ -30,7 +30,7 @@ class LightingTests(unittest.TestCase):
             second = ctl.PredatorLighting(state_path=state)
             second.set_keyboard_zones([(255, 0, 0)] * 4)
             packet = second.backend.open_device.return_value.send_feature.call_args.args[0]
-            self.assertEqual(packet[4], 7)
+            self.assertEqual(packet[4], ctl._kb_b_inv(3))
             self.assertEqual(second.brightness, 3)
 
     def test_failed_hid_write_is_not_success(self):

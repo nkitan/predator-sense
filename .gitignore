@@ -32,6 +32,8 @@ Desktop.ini
 *.log
 *.pcap
 *.pcapng
+hw_test_results.txt
+
 
 # Build artifacts
 build/
