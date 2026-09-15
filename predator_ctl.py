@@ -598,13 +598,13 @@ class CtypesHIDHandle:
 
 def _kb_b_inv(ui_level: int) -> int:
     """Convert UI brightness 0-10 to keyboard hardware b_inv value.
-    Confirmed working hardware steps: b_inv=0 (max), b_inv=1 (mid-high), b_inv=2 (mid).
-    Values 3-4 had no measurable effect on hardware. Map UI 0-10 to b_inv 0-2.
-      ui=10 → b_inv=0 (brightest)
-      ui=5  → b_inv=1
-      ui=0  → b_inv=2 (dimmest, not off — use RGB(0,0,0) for off)
+    In Sunrex firmware (0x05AF:0x666A):
+      ui=10 -> b_inv=0 (brightest / max hardware brightness)
+      ui=9  -> b_inv=1
+      ...
+      ui=0  -> b_inv=10 (dimmest / off)
     """
-    return min(2, round((10 - ui_level) * 2 / 10))
+    return max(0, min(10, 10 - ui_level))
 
 
 # =========================================================================
@@ -617,15 +617,20 @@ class PredatorLighting:
         if sys.platform.startswith('win'):
             config = Path(os.environ.get('APPDATA', config))
         self.state_path = Path(state_path) if state_path else config / 'predator-lights' / 'settings.json'
-        self.brightness = 9
+        self.brightness = 10
         self.keyboard_brightness = None
         self.lightbar_brightness = None
         self.cover_logo_brightness = None
         self.base_logo_brightness = None
-        # Last keyboard static color — used by apply_brightness to re-send color
+        # Last set colors — used by apply_brightness to re-apply brightness across devices
         self._kb_r: int = 255
         self._kb_g: int = 255
         self._kb_b: int = 255
+        self._kb_zones: Optional[List[Tuple[int, int, int]]] = None
+        self._mag_r: int = 0
+        self._mag_g: int = 174
+        self._mag_b: int = 199
+        self._cover_logo_zones: List[Tuple[int, int, int]] = [(0, 174, 199)] * 3
         self._load_state()
         if brightness is not None:
             self._brightness(brightness)
@@ -650,7 +655,7 @@ class PredatorLighting:
         except FileNotFoundError:
             pass
         except (ValueError, KeyError, TypeError):
-            print('[!] Invalid saved brightness; using 9.')
+            print('[!] Invalid saved brightness; using 10.')
 
     def _save_state(self):
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -701,30 +706,36 @@ class PredatorLighting:
                     SYSFS_BASE_LOGO.write_text(f"{value} {color}\n")
             except Exception:
                 pass
-        # 3. Keyboard — re-send stored color then activate static mode at new brightness
-        dev = self.backend.open_device(KEYBOARD_VID, KEYBOARD_PID, interface_num=KEYBOARD_INTERFACE, usage_page=KEYBOARD_USAGE_PAGE)
-        if dev:
+        # 3. MagKey WASD Cluster
+        try:
+            self.set_magkey_cluster(self._mag_r, self._mag_g, self._mag_b, brightness=value)
+        except Exception:
+            pass
+        # 4. Keyboard — re-send stored zones or static color at new brightness
+        if self._kb_zones is not None:
             try:
-                b_inv = _kb_b_inv(value)
-                dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
-                dev.send_feature(make_9byte_report([0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]))
-                dev.send_feature(make_9byte_report([0x14, 0x00, 0x00, self._kb_r, self._kb_g, self._kb_b, 0x00]))
-                dev.send_feature(make_9byte_report([0x08, 0x02, 0x01, b_inv, 0x05, 0x00, 0x00]))
-                dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
+                self.set_keyboard_zones(self._kb_zones, brightness=value)
             except Exception:
                 pass
-            finally:
-                dev.close()
-        # 4. Cover Logo (Darfon — scaled 0-255)
-        dev_d = self.backend.open_device(DARFON_VID, DARFON_PID, interface_num=DARFON_INTERFACE, usage_page=DARFON_USAGE_PAGE)
-        if dev_d:
-            try:
-                scaled_b = int(round(value * 25.5))
-                dev_d.send_feature(make_9byte_report([0x04, 0x00, 0x00, scaled_b, 0x00, 0x00, 0x00]))
-            except Exception:
-                pass
-            finally:
-                dev_d.close()
+        else:
+            dev = self.backend.open_device(KEYBOARD_VID, KEYBOARD_PID, interface_num=KEYBOARD_INTERFACE, usage_page=KEYBOARD_USAGE_PAGE)
+            if dev:
+                try:
+                    b_inv = _kb_b_inv(value)
+                    dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
+                    dev.send_feature(make_9byte_report([0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]))
+                    dev.send_feature(make_9byte_report([0x14, 0x00, 0x00, self._kb_r, self._kb_g, self._kb_b, 0x00]))
+                    dev.send_feature(make_9byte_report([0x08, 0x02, 0x01, b_inv, 0x05, 0x00, 0x00]))
+                    dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
+                except Exception:
+                    pass
+                finally:
+                    dev.close()
+        # 5. Cover Logo (Darfon 3 zones)
+        try:
+            self.set_cover_logo_3zones(self._cover_logo_zones, brightness=value)
+        except Exception:
+            pass
         print(f"[+] Brightness applied: {value}/10 across all hardware.")
         return True
 
@@ -903,6 +914,8 @@ class PredatorLighting:
             else:
                 raise ValueError("Expected 3 RGB tuples for Cover Logo (or 1 for uniform)")
 
+        self._cover_logo_zones = list(zones)
+
         if brightness is not None:
             if type(brightness) is not int or not 0 <= brightness <= 10:
                 raise ValueError('Brightness must be an integer from 0 to 10')
@@ -1061,8 +1074,7 @@ class PredatorLighting:
             time.sleep(0.002)
 
         # 3. Commit feature report
-        b_inv = _kb_b_inv(active_b)
-        commit = [0x08, 0x02, 0x33, b_inv, 0x00, 0x08, 0x01]
+        commit = [0x08, 0x02, 0x33, 0x05, active_b, 0x08, 0x01]
         dev.send_feature(make_9byte_report(commit))
 
     def set_keyboard_static(self, r: int, g: int, b: int, brightness: Optional[int] = None):
@@ -1090,6 +1102,7 @@ class PredatorLighting:
         try:
             b_inv = _kb_b_inv(active_b)
             # Store color so apply_brightness can replay it
+            self._kb_zones = None
             self._kb_r, self._kb_g, self._kb_b = r, g, b
             # 1. Unlock / latch report (0xB1)
             dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
@@ -1150,6 +1163,8 @@ class PredatorLighting:
         if len(zones) != 4:
             raise ValueError("Expected exactly 4 RGB tuples for keyboard zones")
 
+        self._kb_zones = list(zones)
+
         if brightness is not None:
             if type(brightness) is not int or not 0 <= brightness <= 10:
                 raise ValueError('Brightness must be an integer from 0 to 10')
@@ -1185,9 +1200,9 @@ class PredatorLighting:
                     zone_idx = KEY_ZONE_ASSIGNMENT.get(key_id, 0)
                     rgb = zones[zone_idx]
                     buf[slot*4 + 0] = 0x00
-                    buf[slot*4 + 1] = rgb[0]
-                    buf[slot*4 + 2] = rgb[1]
-                    buf[slot*4 + 3] = rgb[2]
+                    buf[slot*4 + 1] = round(rgb[0] * active_b / 10)
+                    buf[slot*4 + 2] = round(rgb[1] * active_b / 10)
+                    buf[slot*4 + 3] = round(rgb[2] * active_b / 10)
 
             self._stream_keyboard_matrix(dev, buf, brightness=active_b)
             print(f"[+] Keyboard 4 zones set via Direct HID: Z1={zones[0]}, Z2={zones[1]}, Z3={zones[2]}, Z4={zones[3]}")
@@ -1232,9 +1247,9 @@ class PredatorLighting:
             for slot, key_id in enumerate(MATRIX_INDICES_666A):
                 if key_id >= 0 and slot*4 + 3 < len(buf):
                     buf[slot*4 + 0] = 0x00
-                    buf[slot*4 + 1] = default_rgb[0]
-                    buf[slot*4 + 2] = default_rgb[1]
-                    buf[slot*4 + 3] = default_rgb[2]
+                    buf[slot*4 + 1] = round(default_rgb[0] * active_b / 10)
+                    buf[slot*4 + 2] = round(default_rgb[1] * active_b / 10)
+                    buf[slot*4 + 3] = round(default_rgb[2] * active_b / 10)
 
             # Custom key overrides
             matched_count = 0
@@ -1244,9 +1259,9 @@ class PredatorLighting:
                     slot = KEY_TO_SLOT_666A.get(key_id)
                     if slot is not None and slot*4 + 3 < len(buf):
                         buf[slot*4 + 0] = 0x00
-                        buf[slot*4 + 1] = rgb[0]
-                        buf[slot*4 + 2] = rgb[1]
-                        buf[slot*4 + 3] = rgb[2]
+                        buf[slot*4 + 1] = round(rgb[0] * active_b / 10)
+                        buf[slot*4 + 2] = round(rgb[1] * active_b / 10)
+                        buf[slot*4 + 3] = round(rgb[2] * active_b / 10)
                         matched_count += 1
 
             self._stream_keyboard_matrix(dev, buf, brightness=active_b)
@@ -1295,9 +1310,9 @@ class PredatorLighting:
                     slot = KEY_TO_SLOT_666A.get(key_id)
                     if slot is not None and slot * 4 + 3 < len(buf):
                         buf[slot*4 + 0] = 0x00
-                        buf[slot*4 + 1] = col[0]
-                        buf[slot*4 + 2] = col[1]
-                        buf[slot*4 + 3] = col[2]
+                        buf[slot*4 + 1] = round(col[0] * active_b / 10)
+                        buf[slot*4 + 2] = round(col[1] * active_b / 10)
+                        buf[slot*4 + 3] = round(col[2] * active_b / 10)
             # Stream via MagKey preamble (0x13) — only updates MagKey-controlled slots
             self._stream_keyboard_matrix(dev, buf, is_mag=True, brightness=active_b)
             print(f"[+] MagKey 3.0 WASD individual colors set (brightness={active_b}/10)")
@@ -1327,6 +1342,7 @@ class PredatorLighting:
             print("[!] Failed to open Keyboard (VID: 0x05AF, PID: 0x666A, Interface: 3)")
             return False
         try:
+            self._mag_r, self._mag_g, self._mag_b = r, g, b
             b_inv = _kb_b_inv(active_b)
             # mag_static (0x41): firmware mode that sets a static color for WASD only
             dev.send_feature(make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
@@ -1527,7 +1543,7 @@ def main():
     parser.add_argument("--kb-zones", nargs=4, help="Set 4 keyboard zones: Z1 Z2 Z3 Z4")
     parser.add_argument("--kb-mode", help="Set keyboard animation mode")
     parser.add_argument("--key", nargs=2, metavar=("KEY", "COLOR"), help="Set individual key color (e.g. --key esc '#FF0000')")
-    parser.add_argument("--brightness", type=int, choices=range(11), default=None, help="Brightness 0-10 (retained between commands; initial default 9)")
+    parser.add_argument("--brightness", "-b", type=int, choices=range(11), default=None, help="Brightness 0-10 (retained between commands; initial default 10)")
     parser.add_argument("--speed", type=int, default=5, help="Speed 1-9 (default: 5)")
     parser.add_argument("--tui", action="store_true", help="Launch full-screen Terminal User Interface (TUI)")
     parser.add_argument("--cli", action="store_true", help="Launch interactive text menu instead of TUI")
@@ -1560,7 +1576,7 @@ def main():
     ])
 
     if args.brightness is not None and not has_command:
-        print(f"[+] Brightness updated to {args.brightness}/10 across all devices.")
+        pl.apply_brightness(args.brightness)
         return
 
     if args.wallpaper is not None:

@@ -30,7 +30,8 @@ class LightingTests(unittest.TestCase):
             second = ctl.PredatorLighting(state_path=state)
             second.set_keyboard_zones([(255, 0, 0)] * 4)
             packet = second.backend.open_device.return_value.send_feature.call_args.args[0]
-            self.assertEqual(packet[4], ctl._kb_b_inv(3))
+            self.assertEqual(packet[4], 0x05)
+            self.assertEqual(packet[5], 3)
             self.assertEqual(second.brightness, 3)
 
     def test_failed_hid_write_is_not_success(self):
@@ -215,6 +216,28 @@ class LightingTests(unittest.TestCase):
                     self.assertTrue(pl.sync_wallpaper(str(img_path), preview=False))
                     self.assertTrue(bar_file.exists())
                     self.assertTrue(base_file.exists())
+
+    def test_apply_brightness_updates_all_zones(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(ctl, 'OpenRGBBackend') as orgb, \
+             patch.object(ctl, 'HIDBackend') as hid_backend, \
+             patch.object(ctl.time, 'sleep'):
+            orgb.return_value.is_available.return_value = False
+            mock_dev = MagicMock()
+            hid_backend.return_value.open_device.return_value = mock_dev
+
+            bar_file = Path(tmp) / 'lightbar'
+            bar_file.write_text("5 000000 000000 000000 000000 000000 000000 000000\n")
+            base_file = Path(tmp) / 'base_logo'
+            base_file.write_text("5 00aec7\n")
+
+            with patch.object(ctl, 'SYSFS_LIGHTBAR', bar_file), \
+                 patch.object(ctl, 'SYSFS_BASE_LOGO', base_file):
+                pl = ctl.PredatorLighting(state_path=Path(tmp) / "settings.json")
+                self.assertTrue(pl.apply_brightness(10))
+                self.assertEqual(bar_file.read_text().split()[0], "10")
+                self.assertEqual(base_file.read_text().split()[0], "10")
+                self.assertEqual(pl.brightness, 10)
 
 
 if __name__ == '__main__':
