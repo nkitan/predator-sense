@@ -54,6 +54,104 @@ def generate_gradient(colors: List[RGBColor], count: int) -> List[RGBColor]:
     return result
 
 
+def is_image_grayscale(path: str) -> bool:
+    """Checks whether an image file is purely monochrome/grayscale."""
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            if im.mode in ("1", "L", "I"):
+                return True
+            thumb = im.resize((16, 16)).convert("RGB")
+            colors = thumb.getcolors(256)
+            if colors and all(r == g == b for _, (r, g, b) in colors):
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def resolve_dynamic_wallpaper_xml(xml_path: str, prefer_color: bool = True) -> Optional[str]:
+    """
+    Parses a GNOME dynamic wallpaper XML file and determines the currently active
+    image file based on starttime, duration, and the current system time.
+    If prefer_color is True and the active slide is monochrome grayscale, falls back
+    to a vibrant/color slide from the same dynamic set if available.
+    """
+    try:
+        import datetime
+        import xml.etree.ElementTree as ET
+
+        tree = ET.parse(xml_path)
+        root = tree.getroot()
+
+        starttime_el = root.find("starttime")
+        if starttime_el is not None:
+            year = int(starttime_el.findtext("year", "2018"))
+            month = int(starttime_el.findtext("month", "1"))
+            day = int(starttime_el.findtext("day", "1"))
+            hour = int(starttime_el.findtext("hour", "0"))
+            minute = int(starttime_el.findtext("minute", "0"))
+            second = int(starttime_el.findtext("second", "0"))
+            start = datetime.datetime(year, month, day, hour, minute, second)
+        else:
+            start = datetime.datetime(2018, 1, 1, 0, 0, 0)
+
+        now = datetime.datetime.now()
+        elements = []
+        total_duration = 0.0
+        all_files: List[str] = []
+
+        for child in root:
+            if child.tag == "static":
+                dur = float(child.findtext("duration", "0"))
+                f = child.findtext("file", "").strip()
+                if f and os.path.exists(f):
+                    elements.append(("static", dur, f))
+                    total_duration += dur
+                    if f not in all_files:
+                        all_files.append(f)
+            elif child.tag == "transition":
+                dur = float(child.findtext("duration", "0"))
+                f_from = child.findtext("from", "").strip()
+                f_to = child.findtext("to", "").strip()
+                elements.append(("transition", dur, f_from, f_to))
+                total_duration += dur
+                for f in (f_from, f_to):
+                    if f and os.path.exists(f) and f not in all_files:
+                        all_files.append(f)
+
+        if elements and total_duration > 0:
+            elapsed = (now - start).total_seconds() % total_duration
+            curr = 0.0
+            for el in elements:
+                dur = el[1]
+                if curr <= elapsed < curr + dur:
+                    if el[0] == "static":
+                        active = el[2]
+                    else:
+                        ratio = (elapsed - curr) / max(0.001, dur)
+                        active = el[3] if ratio >= 0.5 else el[2]
+                    if os.path.exists(active):
+                        if prefer_color and is_image_grayscale(active):
+                            for cand in all_files:
+                                if not is_image_grayscale(cand):
+                                    return cand
+                        return active
+                curr += dur
+
+        for f in all_files:
+            if prefer_color and not is_image_grayscale(f):
+                return f
+        if all_files:
+            return all_files[0]
+    except Exception:
+        pass
+
+    xml_txt = Path(xml_path).read_text(errors="ignore")
+    matches = [m for m in re.findall(r"<file>(.*?)</file>", xml_txt) if os.path.exists(m)]
+    return matches[0] if matches else None
+
+
 def detect_desktop_wallpaper() -> Optional[str]:
     """
     Auto-detects the currently active desktop wallpaper on Linux (GNOME, KDE, XFCE,
@@ -82,11 +180,9 @@ def detect_desktop_wallpaper() -> Optional[str]:
             raw_path = out[7:]
             # Handle GNOME dynamic wallpaper XML
             if raw_path.endswith(".xml") and os.path.exists(raw_path):
-                xml_txt = Path(raw_path).read_text(errors="ignore")
-                matches = re.findall(r"<file>(.*?)</file>", xml_txt)
-                for f in matches:
-                    if os.path.exists(f):
-                        return f
+                resolved = resolve_dynamic_wallpaper_xml(raw_path)
+                if resolved:
+                    return resolved
             if os.path.exists(raw_path):
                 return raw_path
     except Exception:
@@ -156,6 +252,12 @@ def get_wallpaper_palette(wallpaper_path: Optional[str] = None) -> Tuple[str, Li
     if not resolved_path:
         resolved_path = detect_desktop_wallpaper()
 
+    # If wallpaper path is a dynamic GNOME XML, resolve it to an actual image file
+    if resolved_path and resolved_path.endswith(".xml") and os.path.exists(resolved_path):
+        resolved = resolve_dynamic_wallpaper_xml(resolved_path)
+        if resolved:
+            resolved_path = resolved
+
     # Check if ~/.cache/wal/colors.json matches or is available
     wal_json = Path.home() / ".cache" / "wal" / "colors.json"
     if wal_json.exists():
@@ -205,8 +307,12 @@ def get_wallpaper_palette(wallpaper_path: Optional[str] = None) -> Tuple[str, Li
         im = Image.open(resolved_path).convert("RGB")
         im = im.resize((128, 128))
         q = im.quantize(colors=16)
-        raw_pal = q.getpalette()[:48]
-        colors = [tuple(raw_pal[i * 3 : (i + 1) * 3]) for i in range(16)]  # type: ignore
+        rgb_q = q.convert("RGB")
+        color_counts = sorted(rgb_q.getcolors(maxcolors=256) or [], reverse=True, key=lambda x: x[0])
+        colors = [c[1] for c in color_counts if len(c) == 2]
+        if not colors:
+            raw_pal = q.getpalette() or []
+            colors = [tuple(raw_pal[i * 3 : (i + 1) * 3]) for i in range(min(16, len(raw_pal) // 3))]  # type: ignore
         return resolved_path, colors
     except Exception as e:
         raise RuntimeError(f"Failed to extract colors from {resolved_path}: {e}")

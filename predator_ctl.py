@@ -820,30 +820,9 @@ class PredatorLighting:
                 print(f"[!] Failed writing to {SYSFS_LIGHTBAR}: {e}")
                 return False
 
-        dev = self.backend.open_device(DARFON_VID, DARFON_PID, interface_num=DARFON_INTERFACE, usage_page=DARFON_USAGE_PAGE)
-        if not dev:
-            print("[!] Rear Lightbar on PH16-72 is EC-controlled. Kernel module 'predator_lighting' is not loaded.")
-            print("    Run 'sudo bash scripts/install-module.sh' to enable Rear Lightbar control.")
-            return False
-        try:
-            # 65-byte initialization OUT report
-            init_pkt = bytearray([0x00, 0x41, 0x01]) + bytearray([0x00] * 62)
-            dev.write(bytes(init_pkt))
-            time.sleep(0.01)
-
-            # Multi-zone direct mode initialization preamble
-            dev.send_feature(make_9byte_report([0x08, 0x01, 0x01, 0x05, 0x01, 0x00, 0x00]))
-            time.sleep(0.05)
-
-            for idx, rgb in enumerate(zones, start=1):
-                # [0x14, 0x01, ZoneIndex (1..7), Red, Green, Blue, 0x03]
-                dev.send_feature(make_9byte_report([0x14, 0x01, idx, rgb[0], rgb[1], rgb[2], 0x03]))
-                time.sleep(0.05)
-
-            print(f"[+] Rear Lightbar set across all 7 zones: {zones}")
-            return True
-        finally:
-            dev.close()
+        print("[!] Rear Lightbar on PH16-72 is EC-controlled. Kernel module 'predator_lighting' is not loaded.")
+        print("    Run 'sudo bash scripts/install-module.sh' to enable Rear Lightbar control.")
+        return False
 
     def set_lightbar_uniform(self, r: int, g: int, b: int, brightness: Optional[int] = None):
         """Sets all 7 zones of the rear lightbar to the same color."""
@@ -1031,23 +1010,9 @@ class PredatorLighting:
                 print(f"[!] Failed writing to {SYSFS_BASE_LOGO}: {e}")
                 return False
 
-        dev = self.backend.open_device(DARFON_VID, DARFON_PID, interface_num=DARFON_INTERFACE, usage_page=DARFON_USAGE_PAGE)
-        if not dev:
-            print("[!] Base Logo on PH16-72 is EC-controlled. Kernel module 'predator_lighting' is not loaded.")
-            print("    Run 'sudo bash scripts/install-module.sh' to enable Base Logo control.")
-            return False
-        try:
-            init_pkt = bytearray([0x00, 0x41, 0x01]) + bytearray([0x00] * 62)
-            dev.write(bytes(init_pkt))
-            time.sleep(0.01)
-
-            dev.send_feature(make_9byte_report([0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]))
-            time.sleep(0.02)
-            dev.send_feature(make_9byte_report([0x14, 0x00, 0x00, r, g, b, 0x00]))
-            print(f"[+] Base Logo set to RGB({r}, {g}, {b}) via Direct HID")
-            return True
-        finally:
-            dev.close()
+        print("[!] Base Logo on PH16-72 is EC-controlled. Kernel module 'predator_lighting' is not loaded.")
+        print("    Run 'sudo bash scripts/install-module.sh' to enable Base Logo control.")
+        return False
 
     # =========================================================================
     # KEYBOARD & MAGKEY 3.0 (Sunrex: 0x05AF:0x666A)
@@ -1367,12 +1332,9 @@ class PredatorLighting:
         # so keyboard_static (sent last) is the final mode command on the Sunrex MCU.
         self.set_magkey_cluster(r, g, b, brightness=brightness)
         self.set_keyboard_static(r, g, b, brightness=brightness)
-        # set_cover_logo_uniform must come BEFORE set_lightbar and set_base_logo because they
-        # all share the same Darfon 0D62:BA51 device. Each call opens/closes independently,
-        # so ordering matters to avoid corrupting logo state.
-        self.set_cover_logo_uniform(r, g, b, brightness=brightness)
         self.set_lightbar_uniform(r, g, b, brightness=brightness)
         self.set_base_logo(r, g, b, brightness=brightness)
+        self.set_cover_logo_uniform(r, g, b, brightness=brightness)
         print(f"[+] All laptop lighting zones synchronized to RGB({r}, {g}, {b})!")
 
     def sync_wallpaper(self, wallpaper_path: Optional[str] = None, brightness: Optional[int] = None, preview: bool = True) -> bool:
@@ -1393,14 +1355,14 @@ class PredatorLighting:
                 print(f"    {wallpaper_sync.render_swatch(c, f'C{i}')}")
             print()
 
-        # Apply to cover logo first (Darfon logo controller safety)
-        self.set_cover_logo_3zones(theme["cover_logo_zones"], brightness=brightness)
-        # Apply to keyboard 4 zones
-        self.set_keyboard_zones(theme["keyboard_zones"], brightness=brightness)
-        # Apply to rear lightbar 7 zones
+        # Apply to rear lightbar 7 zones (EC sysfs or OpenRGB)
         self.set_lightbar_7zones(theme["lightbar_zones"], brightness=brightness)
-        # Apply to base logo
+        # Apply to base logo (EC sysfs or OpenRGB)
         self.set_base_logo(*theme["base_logo"], brightness=brightness)
+        # Apply to keyboard 4 zones (Sunrex USB HID)
+        self.set_keyboard_zones(theme["keyboard_zones"], brightness=brightness)
+        # Apply to cover logo 3 zones (Darfon USB HID - Top Case Predator Logo)
+        self.set_cover_logo_3zones(theme["cover_logo_zones"], brightness=brightness)
 
         print(f"[+] All laptop lighting synced to wallpaper '{wp_name}' successfully!")
         return True
