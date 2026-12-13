@@ -239,6 +239,113 @@ class LightingTests(unittest.TestCase):
                 self.assertEqual(base_file.read_text().split()[0], "10")
                 self.assertEqual(pl.brightness, 10)
 
+    def test_lightbar_mode_does_not_fallback_to_darfon_when_ec_missing(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(ctl, 'OpenRGBBackend') as orgb, \
+             patch.object(ctl, 'HIDBackend') as hid_backend, \
+             patch.object(ctl, 'SYSFS_LIGHTBAR_MODE', Path(tmp) / 'missing_mode'):
+            orgb.return_value.is_available.return_value = False
+            pl = ctl.PredatorLighting(state_path=Path(tmp) / "settings.json")
+            self.assertFalse(pl.set_lightbar_mode('wave', speed=5))
+            hid_backend.return_value.open_device.assert_not_called()
+
+    def test_apply_brightness_uses_saved_colors_when_sysfs_is_zero(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(ctl, 'OpenRGBBackend') as orgb, \
+             patch.object(ctl, 'HIDBackend') as hid_backend, \
+             patch.object(ctl.time, 'sleep'):
+            orgb.return_value.is_available.return_value = False
+            hid_backend.return_value.open_device.return_value = MagicMock()
+            state = Path(tmp) / "settings.json"
+            bar_file = Path(tmp) / 'lightbar'
+            base_file = Path(tmp) / 'base_logo'
+            bar_file.write_text("9 000000 000000 000000 000000 000000 000000 000000\n")
+            base_file.write_text("9 000000\n")
+            with patch.object(ctl, 'SYSFS_LIGHTBAR', bar_file), \
+                 patch.object(ctl, 'SYSFS_BASE_LOGO', base_file):
+                pl = ctl.PredatorLighting(state_path=state)
+                pl.set_lightbar_uniform(255, 0, 128)
+                pl.set_base_logo(0, 255, 64)
+                # Simulate kernel module reload where sysfs resets to zeros
+                bar_file.write_text("9 000000 000000 000000 000000 000000 000000 000000\n")
+                base_file.write_text("9 000000\n")
+                pl2 = ctl.PredatorLighting(state_path=state)
+                pl2.apply_brightness(6)
+                self.assertEqual(bar_file.read_text().split()[0], "6")
+                self.assertEqual(bar_file.read_text().split()[1], "ff0080")
+                self.assertEqual(base_file.read_text().strip(), "6 00ff40")
+
+    def test_predator_sense_profiles_fans_and_toggles(self):
+        import predator_sense as ps_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "acer-wmi"
+            pp = base / "platform-profile" / "platform-profile-0"
+            hw = base / "hwmon" / "hwmon12"
+            ps_dir = base / "predator_sense"
+            pp.mkdir(parents=True)
+            hw.mkdir(parents=True)
+            ps_dir.mkdir(parents=True)
+
+            (pp / "choices").write_text("low-power quiet balanced balanced-performance performance\n")
+            (pp / "profile").write_text("balanced\n")
+            (hw / "fan1_input").write_text("2400\n")
+            (hw / "fan2_input").write_text("2500\n")
+            (hw / "temp1_input").write_text("61000\n")
+            (hw / "temp2_input").write_text("50000\n")
+            (hw / "temp3_input").write_text("55000\n")
+            (ps_dir / "fan_speed").write_text("0,0\n")
+            for t in ps_mod.SYSTEM_TOGGLES:
+                (ps_dir / t).write_text("0\n")
+
+            ps = ps_mod.PredatorSense(acer_wmi_base=base, lighting_base=Path(tmp) / "no-lighting")
+            self.assertEqual(ps.get_thermal_profile(), "balanced")
+            ok, _ = ps.set_thermal_profile("turbo")
+            self.assertTrue(ok)
+            self.assertEqual((pp / "profile").read_text().strip(), "performance")
+            self.assertEqual(ps.get_thermal_profile(), "turbo")
+
+            ok, _ = ps.set_fan_speed(70, 80)
+            self.assertTrue(ok)
+            self.assertEqual((ps_dir / "fan_speed").read_text().strip(), "70,80")
+
+            ok, _ = ps.set_toggle("battery_limiter", True)
+            self.assertTrue(ok)
+            self.assertTrue(ps.get_toggle("battery_limiter"))
+
+            tel = ps.get_telemetry(include_gpu=False)
+            self.assertEqual(tel["cpu_temp_c"], 61.0)
+            self.assertEqual(tel["cpu_fan_rpm"], 2400)
+            self.assertEqual(tel["gpu_fan_rpm"], 2500)
+
+    def test_tui_mounts_and_handles_interactions_headlessly(self):
+        import asyncio
+        import predator_tui
+        import predator_sense as ps_mod
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(ctl, 'OpenRGBBackend') as orgb, \
+             patch.object(ctl, 'HIDBackend') as hid_backend, \
+             patch.object(ctl.time, 'sleep'):
+            orgb.return_value.is_available.return_value = False
+            hid_backend.return_value.open_device.return_value = MagicMock()
+            pl = ctl.PredatorLighting(state_path=Path(tmp) / "settings.json")
+            ps = ps_mod.PredatorSense(acer_wmi_base=Path(tmp) / "none", lighting_base=Path(tmp) / "none2")
+
+            async def _run():
+                app = predator_tui.PredatorTUIApp(pl=pl, ps=ps)
+                async with app.run_test(size=(120, 40)) as pilot:
+                    await pilot.pause()
+                    await pilot.press("2")
+                    await pilot.press("3")
+                    await pilot.press("4")
+                    await pilot.press("1")
+                    # Invalid hex should notify error without crashing
+                    app.query_one("#base-color-input").value = "NOT_A_COLOR"
+                    await pilot.click("#btn-apply-base")
+                    await pilot.pause()
+
+            asyncio.run(_run())
+
 
 if __name__ == '__main__':
     unittest.main()

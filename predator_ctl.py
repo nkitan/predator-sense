@@ -622,15 +622,17 @@ class PredatorLighting:
         self.lightbar_brightness = None
         self.cover_logo_brightness = None
         self.base_logo_brightness = None
-        # Last set colors — used by apply_brightness to re-apply brightness across devices
-        self._kb_r: int = 255
-        self._kb_g: int = 255
-        self._kb_b: int = 255
+        # Last set colors — used by apply_brightness & TUI initialization
+        self._kb_r: int = 0
+        self._kb_g: int = 174
+        self._kb_b: int = 199
         self._kb_zones: Optional[List[Tuple[int, int, int]]] = None
         self._mag_r: int = 0
         self._mag_g: int = 174
         self._mag_b: int = 199
         self._cover_logo_zones: List[Tuple[int, int, int]] = [(0, 174, 199)] * 3
+        self._lightbar_zones: List[Tuple[int, int, int]] = [(0, 174, 199)] * 7
+        self._base_logo_rgb: Tuple[int, int, int] = (0, 174, 199)
         self._load_state()
         if brightness is not None:
             self._brightness(brightness)
@@ -640,6 +642,12 @@ class PredatorLighting:
             print('[*] Active Backend: OpenRGB Server (127.0.0.1:6742)')
         else:
             print(f'[*] Active Backend: Direct HID ({self.backend._mode})')
+
+    @staticmethod
+    def _valid_rgb(val) -> Optional[Tuple[int, int, int]]:
+        if isinstance(val, (list, tuple)) and len(val) == 3 and all(isinstance(x, int) and 0 <= x <= 255 for x in val):
+            return (val[0], val[1], val[2])
+        return None
 
     def _load_state(self):
         try:
@@ -652,6 +660,30 @@ class PredatorLighting:
                     val = saved.get(f'{dev}_brightness')
                     if type(val) is int and 0 <= val <= 10:
                         setattr(self, f'{dev}_brightness', val)
+                kb_rgb = self._valid_rgb(saved.get('kb_rgb'))
+                if kb_rgb:
+                    self._kb_r, self._kb_g, self._kb_b = kb_rgb
+                kb_zones = saved.get('kb_zones')
+                if isinstance(kb_zones, list) and len(kb_zones) == 4:
+                    parsed = [self._valid_rgb(c) for c in kb_zones]
+                    if all(parsed):
+                        self._kb_zones = parsed  # type: ignore
+                mag_rgb = self._valid_rgb(saved.get('mag_rgb'))
+                if mag_rgb:
+                    self._mag_r, self._mag_g, self._mag_b = mag_rgb
+                cv_zones = saved.get('cover_logo_zones')
+                if isinstance(cv_zones, list) and len(cv_zones) == 3:
+                    parsed = [self._valid_rgb(c) for c in cv_zones]
+                    if all(parsed):
+                        self._cover_logo_zones = parsed  # type: ignore
+                lb_zones = saved.get('lightbar_zones')
+                if isinstance(lb_zones, list) and len(lb_zones) == 7:
+                    parsed = [self._valid_rgb(c) for c in lb_zones]
+                    if all(parsed):
+                        self._lightbar_zones = parsed  # type: ignore
+                base_rgb = self._valid_rgb(saved.get('base_logo_rgb'))
+                if base_rgb:
+                    self._base_logo_rgb = base_rgb
         except FileNotFoundError:
             pass
         except (ValueError, KeyError, TypeError):
@@ -665,6 +697,12 @@ class PredatorLighting:
             'lightbar_brightness': self.lightbar_brightness if self.lightbar_brightness is not None else self.brightness,
             'cover_logo_brightness': self.cover_logo_brightness if self.cover_logo_brightness is not None else self.brightness,
             'base_logo_brightness': self.base_logo_brightness if self.base_logo_brightness is not None else self.brightness,
+            'kb_rgb': [self._kb_r, self._kb_g, self._kb_b],
+            'kb_zones': [list(c) for c in self._kb_zones] if self._kb_zones else None,
+            'mag_rgb': [self._mag_r, self._mag_g, self._mag_b],
+            'cover_logo_zones': [list(c) for c in self._cover_logo_zones],
+            'lightbar_zones': [list(c) for c in self._lightbar_zones],
+            'base_logo_rgb': list(self._base_logo_rgb),
         }
         with tempfile.NamedTemporaryFile(mode='w', dir=self.state_path.parent, delete=False) as f:
             json.dump(data, f)
@@ -672,6 +710,45 @@ class PredatorLighting:
             os.replace(f.name, self.state_path)
         finally:
             Path(f.name).unlink(missing_ok=True)
+
+    def get_current_colors(self) -> Dict[str, object]:
+        """Returns current known RGB tuples for all lighting zones (reading sysfs when non-zero)."""
+        lb = list(self._lightbar_zones)
+        if SYSFS_LIGHTBAR.exists():
+            try:
+                parts = SYSFS_LIGHTBAR.read_text().strip().split()
+                if len(parts) >= 8 and any(p != '000000' for p in parts[1:8]):
+                    lb = [parse_color(p) for p in parts[1:8]]
+            except Exception:
+                pass
+        base = self._base_logo_rgb
+        if SYSFS_BASE_LOGO.exists():
+            try:
+                parts = SYSFS_BASE_LOGO.read_text().strip().split()
+                if len(parts) >= 2 and parts[1] != '000000':
+                    base = parse_color(parts[1])
+            except Exception:
+                pass
+        kb_zones = list(self._kb_zones) if self._kb_zones else [(self._kb_r, self._kb_g, self._kb_b)] * 4
+        return {
+            'keyboard_zones': kb_zones,
+            'keyboard_rgb': (self._kb_r, self._kb_g, self._kb_b),
+            'magkey_rgb': (self._mag_r, self._mag_g, self._mag_b),
+            'lightbar_zones': lb,
+            'cover_logo_zones': list(self._cover_logo_zones),
+            'base_logo_rgb': base,
+        }
+
+    def get_hardware_status(self) -> Dict[str, object]:
+        """Returns diagnostic availability for all lighting hardware interfaces."""
+        ec_loaded = SYSFS_PLATFORM.exists()
+        ec_writable = ec_loaded and os.access(SYSFS_LIGHTBAR, os.W_OK) and os.access(SYSFS_BASE_LOGO, os.W_OK)
+        return {
+            'backend': f"OpenRGB ({self.orgb.host}:{self.orgb.port})" if self.orgb.is_available() else f"Direct HID ({self.backend._mode})",
+            'ec_loaded': ec_loaded,
+            'ec_writable': ec_writable,
+            'openrgb_available': self.orgb.is_available(),
+        }
 
     def _brightness(self, value=None):
         if value is not None:
@@ -692,18 +769,23 @@ class PredatorLighting:
         if SYSFS_LIGHTBAR.exists():
             try:
                 cur = SYSFS_LIGHTBAR.read_text().strip().split()
-                if len(cur) >= 8:
+                if len(cur) >= 8 and any(c != "000000" for c in cur[1:8]):
                     colors = cur[1:8]
-                    SYSFS_LIGHTBAR.write_text(f"{value} " + " ".join(colors) + "\n")
+                else:
+                    colors = [f"{r:02x}{g:02x}{b:02x}" for r, g, b in self._lightbar_zones]
+                SYSFS_LIGHTBAR.write_text(f"{value} " + " ".join(colors) + "\n")
             except Exception:
                 pass
         # 2. Base Logo (EC sysfs — accepts 0-10 directly)
         if SYSFS_BASE_LOGO.exists():
             try:
                 cur = SYSFS_BASE_LOGO.read_text().strip().split()
-                if len(cur) >= 2:
+                if len(cur) >= 2 and cur[1] != "000000":
                     color = cur[1]
-                    SYSFS_BASE_LOGO.write_text(f"{value} {color}\n")
+                else:
+                    r, g, b = self._base_logo_rgb
+                    color = f"{r:02x}{g:02x}{b:02x}"
+                SYSFS_BASE_LOGO.write_text(f"{value} {color}\n")
             except Exception:
                 pass
         # 3. MagKey WASD Cluster
@@ -793,14 +875,16 @@ class PredatorLighting:
             else:
                 raise ValueError("Expected 7 RGB tuples for rear lightbar (or 1 for uniform, 4 for quad-split)")
 
+        self._lightbar_zones = list(zones)
+
         if brightness is not None:
             if type(brightness) is not int or not 0 <= brightness <= 10:
                 raise ValueError('Brightness must be an integer from 0 to 10')
             self.lightbar_brightness = brightness
-            self._save_state()
             active_b = brightness
         else:
             active_b = self.get_device_brightness('lightbar')
+        self._save_state()
 
         if self.orgb.is_available() and 'lightbar' in self.orgb.devices:
             if len(set(zones)) == 1:
@@ -821,7 +905,7 @@ class PredatorLighting:
                 return False
 
         print("[!] Rear Lightbar on PH16-72 is EC-controlled. Kernel module 'predator_lighting' is not loaded.")
-        print("    Run 'sudo bash scripts/install-module.sh' to enable Rear Lightbar control.")
+        print("    Run 'sudo bash scripts/install-module.sh' to build/install via DKMS and enable Rear Lightbar control.")
         return False
 
     def set_lightbar_uniform(self, r: int, g: int, b: int, brightness: Optional[int] = None):
@@ -845,7 +929,9 @@ class PredatorLighting:
                 return True
 
         mode_id = EC_LIGHTBAR_MODES.get(mode_name.lower())
-        if mode_id is not None and SYSFS_LIGHTBAR_MODE.exists():
+        if mode_id is None:
+            raise ValueError(f"Unknown lightbar mode: {mode_name}. Valid modes: {list(EC_LIGHTBAR_MODES.keys())}")
+        if SYSFS_LIGHTBAR_MODE.exists():
             payload = f"{mode_id} {speed} {active_b}"
             try:
                 SYSFS_LIGHTBAR_MODE.write_text(payload + "\n")
@@ -855,26 +941,9 @@ class PredatorLighting:
                 print(f"[!] Failed writing to {SYSFS_LIGHTBAR_MODE}: {e}")
                 return False
 
-        mode_id = DARFON_MODES.get(mode_name.lower())
-        if mode_id is None:
-            raise ValueError(f"Unknown lightbar mode: {mode_name}. Valid modes: {list(EC_LIGHTBAR_MODES.keys())}")
-        dev = self.backend.open_device(DARFON_VID, DARFON_PID, interface_num=DARFON_INTERFACE, usage_page=DARFON_USAGE_PAGE)
-        if not dev:
-            print("[!] Rear Lightbar on PH16-72 is EC-controlled. Kernel module 'predator_lighting' is not loaded.")
-            print("    Run 'sudo bash scripts/install-module.sh' to enable Rear Lightbar control.")
-            return False
-        try:
-            init_pkt = bytearray([0x00, 0x41, 0x01]) + bytearray([0x00] * 62)
-            dev.write(bytes(init_pkt))
-            time.sleep(0.01)
-
-            dev.send_feature(make_9byte_report([0x08, 0x00, 0x02, 0x05, speed, active_b, 0x01]))
-            time.sleep(0.02)
-            dev.send_feature(make_9byte_report([0x14, 0x00, mode_id, 0x01, 0x00, 0x00, 0x00]))
-            print(f"[+] Rear Lightbar effect mode set to '{mode_name}' (ID: {hex(mode_id)})")
-            return True
-        finally:
-            dev.close()
+        print("[!] Rear Lightbar on PH16-72 is EC-controlled. Kernel module 'predator_lighting' is not loaded.")
+        print("    Run 'sudo bash scripts/install-module.sh' to build/install via DKMS and enable Rear Lightbar control.")
+        return False
 
     # =========================================================================
     # REAR COVER LOGO (3 ZONES) (Darfon: 0x0D62:0xBA51)
@@ -899,10 +968,10 @@ class PredatorLighting:
             if type(brightness) is not int or not 0 <= brightness <= 10:
                 raise ValueError('Brightness must be an integer from 0 to 10')
             self.cover_logo_brightness = brightness
-            self._save_state()
             active_b = brightness
         else:
             active_b = self.get_device_brightness('cover_logo')
+        self._save_state()
 
         if self.orgb.is_available() and 'cover_logo' in self.orgb.devices:
             if len(set(zones)) == 1:
@@ -985,15 +1054,16 @@ class PredatorLighting:
     # =========================================================================
 
     def set_base_logo(self, r: int, g: int, b: int, brightness: Optional[int] = None):
-        """Sets the single-color Base Logo on the laptop chassis."""
+        """Sets the single-color Base Logo on the laptop chassis (near keyboard)."""
+        self._base_logo_rgb = (r, g, b)
         if brightness is not None:
             if type(brightness) is not int or not 0 <= brightness <= 10:
                 raise ValueError('Brightness must be an integer from 0 to 10')
             self.base_logo_brightness = brightness
-            self._save_state()
             active_b = brightness
         else:
             active_b = self.get_device_brightness('base_logo')
+        self._save_state()
 
         if self.orgb.is_available() and 'base_logo' in self.orgb.devices:
             self.orgb.set_device_static('base_logo', r, g, b, active_b)
@@ -1011,7 +1081,7 @@ class PredatorLighting:
                 return False
 
         print("[!] Base Logo on PH16-72 is EC-controlled. Kernel module 'predator_lighting' is not loaded.")
-        print("    Run 'sudo bash scripts/install-module.sh' to enable Base Logo control.")
+        print("    Run 'sudo bash scripts/install-module.sh' to build/install via DKMS and enable Base Logo control.")
         return False
 
     # =========================================================================
@@ -1048,14 +1118,16 @@ class PredatorLighting:
         brightness: 0 (off) to 10 (max).
         If omitted, the current keyboard brightness is preserved.
         """
+        self._kb_zones = None
+        self._kb_r, self._kb_g, self._kb_b = r, g, b
         if brightness is not None:
             if type(brightness) is not int or not 0 <= brightness <= 10:
                 raise ValueError('Brightness must be an integer from 0 to 10')
             self.keyboard_brightness = brightness
-            self._save_state()
             active_b = brightness
         else:
             active_b = self.get_device_brightness('keyboard')
+        self._save_state()
 
         if self.orgb.is_available() and 'keyboard' in self.orgb.devices:
             return self.orgb.set_device_static('keyboard', r, g, b, active_b)
@@ -1134,10 +1206,10 @@ class PredatorLighting:
             if type(brightness) is not int or not 0 <= brightness <= 10:
                 raise ValueError('Brightness must be an integer from 0 to 10')
             self.keyboard_brightness = brightness
-            self._save_state()
             active_b = brightness
         else:
             active_b = self.get_device_brightness('keyboard')
+        self._save_state()
 
         if self.orgb.is_available() and 'keyboard' in self.orgb.devices:
             dev = self.orgb.devices['keyboard']
@@ -1290,14 +1362,15 @@ class PredatorLighting:
         Uses the mag_static feature-report (opcode 0x41) which controls only WASD
         without streaming and without corrupting the regular keyboard mode.
         """
+        self._mag_r, self._mag_g, self._mag_b = r, g, b
         if brightness is not None:
             if type(brightness) is not int or not 0 <= brightness <= 10:
                 raise ValueError('Brightness must be an integer from 0 to 10')
             self.keyboard_brightness = brightness
-            self._save_state()
             active_b = brightness
         else:
             active_b = self.get_device_brightness('keyboard')
+        self._save_state()
 
         if self.orgb.is_available() and 'keyboard' in self.orgb.devices:
             return self.set_magkey_individual((r,g,b),(r,g,b),(r,g,b),(r,g,b), brightness=brightness)
@@ -1324,28 +1397,37 @@ class PredatorLighting:
     # GLOBAL SYNCHRONIZATION
     # =========================================================================
 
-    def set_all(self, r: int, g: int, b: int, brightness: Optional[int] = None):
+    def set_all(self, r: int, g: int, b: int, brightness: Optional[int] = None) -> Dict[str, bool]:
         """Sets ALL lighting on the laptop (Keyboard, MagKey WASD, Rear Lightbar 7 Zones, Cover Logo 3 Zones, Base Logo) to one color."""
         if brightness is not None:
             self._brightness(brightness)
         # MagKey first — mag_static mode doesn't affect keyboard, but run it first
         # so keyboard_static (sent last) is the final mode command on the Sunrex MCU.
-        self.set_magkey_cluster(r, g, b, brightness=brightness)
-        self.set_keyboard_static(r, g, b, brightness=brightness)
-        self.set_lightbar_uniform(r, g, b, brightness=brightness)
-        self.set_base_logo(r, g, b, brightness=brightness)
-        self.set_cover_logo_uniform(r, g, b, brightness=brightness)
-        print(f"[+] All laptop lighting zones synchronized to RGB({r}, {g}, {b})!")
+        results = {
+            'magkey': bool(self.set_magkey_cluster(r, g, b, brightness=brightness)),
+            'keyboard': bool(self.set_keyboard_static(r, g, b, brightness=brightness)),
+            'lightbar': bool(self.set_lightbar_uniform(r, g, b, brightness=brightness)),
+            'base_logo': bool(self.set_base_logo(r, g, b, brightness=brightness)),
+            'cover_logo': bool(self.set_cover_logo_uniform(r, g, b, brightness=brightness)),
+        }
+        failed = [k for k, ok in results.items() if not ok]
+        if failed:
+            print(f"[!] Partial sync to RGB({r}, {g}, {b}) — failed: {', '.join(failed)}")
+        else:
+            print(f"[+] All laptop lighting zones synchronized to RGB({r}, {g}, {b})!")
+        return results
 
-    def sync_wallpaper(self, wallpaper_path: Optional[str] = None, brightness: Optional[int] = None, preview: bool = True) -> bool:
+    def sync_wallpaper(self, wallpaper_path: Optional[str] = None, brightness: Optional[int] = None,
+                       preview: bool = True, theme: Optional[dict] = None) -> Dict[str, bool]:
         """
         Extracts dominant colors from the current desktop wallpaper (or specified image)
         using pywal/Pillow, and maps them across the laptop's lights (Keyboard 4 Zones,
-        Rear Lightbar 7 Zones, Cover Logo 3 Zones, Base Logo).
+        MagKey WASD, Rear Lightbar 7 Zones, Cover Logo 3 Zones, Base Logo).
         """
         import wallpaper_sync
 
-        theme = wallpaper_sync.create_lighting_theme_from_wallpaper(wallpaper_path)
+        if theme is None:
+            theme = wallpaper_sync.create_lighting_theme_from_wallpaper(wallpaper_path)
         wp_name = os.path.basename(theme["wallpaper"])
 
         if preview:
@@ -1355,17 +1437,19 @@ class PredatorLighting:
                 print(f"    {wallpaper_sync.render_swatch(c, f'C{i}')}")
             print()
 
-        # Apply to rear lightbar 7 zones (EC sysfs or OpenRGB)
-        self.set_lightbar_7zones(theme["lightbar_zones"], brightness=brightness)
-        # Apply to base logo (EC sysfs or OpenRGB)
-        self.set_base_logo(*theme["base_logo"], brightness=brightness)
-        # Apply to keyboard 4 zones (Sunrex USB HID)
-        self.set_keyboard_zones(theme["keyboard_zones"], brightness=brightness)
-        # Apply to cover logo 3 zones (Darfon USB HID - Top Case Predator Logo)
-        self.set_cover_logo_3zones(theme["cover_logo_zones"], brightness=brightness)
-
-        print(f"[+] All laptop lighting synced to wallpaper '{wp_name}' successfully!")
-        return True
+        results = {
+            'lightbar': bool(self.set_lightbar_7zones(theme["lightbar_zones"], brightness=brightness)),
+            'base_logo': bool(self.set_base_logo(*theme["base_logo"], brightness=brightness)),
+            'magkey': bool(self.set_magkey_cluster(*theme["primary"], brightness=brightness)),
+            'keyboard': bool(self.set_keyboard_zones(theme["keyboard_zones"], brightness=brightness)),
+            'cover_logo': bool(self.set_cover_logo_3zones(theme["cover_logo_zones"], brightness=brightness)),
+        }
+        failed = [k for k, ok in results.items() if not ok]
+        if failed:
+            print(f"[!] Wallpaper '{wp_name}' synced with warnings — failed: {', '.join(failed)}")
+        else:
+            print(f"[+] All laptop lighting synced to wallpaper '{wp_name}' successfully!")
+        return results
 
 
 def interactive_cli(brightness=None):
@@ -1507,6 +1591,16 @@ def main():
     parser.add_argument("--key", nargs=2, metavar=("KEY", "COLOR"), help="Set individual key color (e.g. --key esc '#FF0000')")
     parser.add_argument("--brightness", "-b", type=int, choices=range(11), default=None, help="Brightness 0-10 (retained between commands; initial default 10)")
     parser.add_argument("--speed", type=int, default=5, help="Speed 1-9 (default: 5)")
+    # PredatorSense Hardware / Thermal / Fan controls (via linuwu_sense)
+    parser.add_argument("--status", action="store_true", help="Show live PredatorSense telemetry, profile, fans, and driver status")
+    parser.add_argument("--profile", choices=["eco", "quiet", "balanced", "performance", "turbo"],
+                        help="Set thermal/performance profile (eco, quiet, balanced, performance, turbo)")
+    parser.add_argument("--fans", help="Set fan speed: 'auto', 'max', or 'CPU,GPU' percentages (e.g. '60,70')")
+    parser.add_argument("--battery-limit", choices=["on", "off"], help="Enable/disable 80%% battery charge limiter")
+    parser.add_argument("--lcd-overdrive", choices=["on", "off"], help="Enable/disable LCD overdrive")
+    parser.add_argument("--usb-charging", choices=["on", "off"], help="Enable/disable power-off USB charging")
+    parser.add_argument("--backlight-timeout", choices=["on", "off"], help="Enable/disable 30s keyboard backlight timeout")
+    parser.add_argument("--boot-sound", choices=["on", "off"], help="Enable/disable boot animation and sound")
     parser.add_argument("--tui", action="store_true", help="Launch full-screen Terminal User Interface (TUI)")
     parser.add_argument("--cli", action="store_true", help="Launch interactive text menu instead of TUI")
     parser.add_argument("--interactive", "-i", action="store_true", help="Launch interactive menu or TUI")
@@ -1528,16 +1622,68 @@ def main():
         interactive_cli(args.brightness)
         return
 
-    pl = PredatorLighting(brightness=args.brightness)
-
-    has_command = any([
+    # Handle PredatorSense hardware commands (no HID init required if only hardware flags passed)
+    has_sense_cmd = any([
+        args.status, args.profile, args.fans,
+        args.battery_limit, args.lcd_overdrive, args.usb_charging,
+        args.backlight_timeout, args.boot_sound,
+    ])
+    has_lighting_cmd = any([
         args.all, args.wallpaper is not None, args.lightbar, args.lightbar_7zones, args.lightbar_mode,
         args.cover_logo, args.cover_logo_3zones, args.cover_logo_mode,
         args.base_logo, args.magkey, args.magkey_wasd,
-        args.keyboard, args.kb_zones, args.kb_mode, args.key
+        args.keyboard, args.kb_zones, args.kb_mode, args.key,
     ])
 
-    if args.brightness is not None and not has_command:
+    if has_sense_cmd:
+        import predator_sense
+        ps = predator_sense.PredatorSense()
+        if args.profile:
+            ok, msg = ps.set_thermal_profile(args.profile)
+            print(f"[{'+'if ok else '!'}] {msg}")
+        if args.fans:
+            f_arg = args.fans.strip().lower()
+            if f_arg == "auto":
+                ok, msg = ps.set_fan_auto()
+            elif f_arg == "max":
+                ok, msg = ps.set_fan_max()
+            elif "," in f_arg:
+                c_str, g_str = f_arg.split(",", 1)
+                ok, msg = ps.set_fan_speed(int(c_str), int(g_str))
+            else:
+                v = int(f_arg)
+                ok, msg = ps.set_fan_speed(v, v)
+            print(f"[{'+'if ok else '!'}] {msg}")
+        for flag, key in [
+            (args.battery_limit, "battery_limiter"),
+            (args.lcd_overdrive, "lcd_override"),
+            (args.usb_charging, "usb_charging"),
+            (args.backlight_timeout, "backlight_timeout"),
+            (args.boot_sound, "boot_animation_sound"),
+        ]:
+            if flag is not None:
+                ok, msg = ps.set_toggle(key, flag == "on")
+                print(f"[{'+'if ok else '!'}] {msg}")
+        if args.status:
+            tel = ps.get_telemetry()
+            diag = ps.get_driver_diagnostics()
+            print("=== Acer Predator Helios 16 (PH16-72) Status ===")
+            print(f"  Kernel:             {diag['kernel']}")
+            print(f"  Thermal Profile:    {tel.get('profile') or 'N/A'}")
+            print(f"  CPU / GPU / Sys:    {tel.get('cpu_temp_c') or '?'}°C / {tel.get('gpu_temp_c') or '?'}°C / {tel.get('sys_temp_c') or '?'}°C")
+            print(f"  CPU / GPU Fans:     {tel.get('cpu_fan_rpm') or '?'} RPM / {tel.get('gpu_fan_rpm') or '?'} RPM")
+            if tel.get('gpu_name'):
+                print(f"  GPU:                {tel['gpu_name']} ({tel.get('gpu_util_pct') or 0:.0f}% util, {tel.get('gpu_vram_used_mb') or 0:.0f}/{tel.get('gpu_vram_total_mb') or 0:.0f} MiB, {tel.get('gpu_power_w') or 0:.1f}W)")
+            if tel.get('battery_pct') is not None:
+                print(f"  Battery:            {tel['battery_pct']}% ({tel.get('battery_status') or 'Unknown'})")
+            print(f"  Linuwu-Sense:       {'Loaded' if diag['linuwu_sense_loaded'] else 'Not loaded'} ({'writable' if diag['linuwu_sense_writable'] else 'read-only/needs udev'})")
+            print(f"  EC Lighting Driver: {'Loaded' if diag['ec_lighting_loaded'] else 'NOT LOADED (run sudo bash scripts/install-module.sh)'}")
+        if not has_lighting_cmd and args.brightness is None:
+            return
+
+    pl = PredatorLighting(brightness=args.brightness)
+
+    if args.brightness is not None and not has_lighting_cmd:
         pl.apply_brightness(args.brightness)
         return
 

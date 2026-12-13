@@ -63,9 +63,10 @@ echo "[+] Python dependencies configured."
 # 3. Configure udev rules for unprivileged device & sysfs access
 UDEV_RULE_FILE="/etc/udev/rules.d/99-acer-predator-lighting.rules"
 echo "[*] Installing udev rules to $UDEV_RULE_FILE..."
+$SUDO rm -f /etc/udev/rules.d/98-predator-lighting.rules
 
 $SUDO tee "$UDEV_RULE_FILE" > /dev/null << 'EOF'
-# Acer Predator Helios 16 (PH16-72) Lighting Controllers
+# Acer Predator Helios 16 (PH16-72) Lighting & PredatorSense Controls
 
 # Sunrex RGB Keyboard (VID: 05af, PID: 666a)
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="05af", ATTRS{idProduct}=="666a", MODE="0666", TAG+="uaccess"
@@ -73,8 +74,11 @@ SUBSYSTEM=="hidraw", ATTRS{idVendor}=="05af", ATTRS{idProduct}=="666a", MODE="06
 # Darfon Cover Logo (VID: 0d62, PID: ba51)
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0d62", ATTRS{idProduct}=="ba51", MODE="0666", TAG+="uaccess"
 
-# EC Chassis Lighting (Rear Lightbar & Base Logo via sysfs)
-ACTION=="add", SUBSYSTEM=="platform", KERNEL=="predator-lighting", RUN+="/bin/chmod 0666 /sys/devices/platform/predator-lighting/lightbar /sys/devices/platform/predator-lighting/lightbar_mode /sys/devices/platform/predator-lighting/base_logo"
+# EC Chassis Lighting (Rear Lightbar & Base Logo via predator_lighting)
+ACTION=="add|change", SUBSYSTEM=="platform", KERNEL=="predator-lighting", RUN+="/bin/chmod 0666 /sys/devices/platform/predator-lighting/lightbar /sys/devices/platform/predator-lighting/lightbar_mode /sys/devices/platform/predator-lighting/base_logo"
+
+# Linuwu-Sense / acer-wmi PredatorSense Controls (fans, battery limiter, LCD overdrive, thermal profile)
+ACTION=="add|change", SUBSYSTEM=="platform", KERNEL=="acer-wmi", RUN+="/bin/sh -c 'chmod 0666 /sys/devices/platform/acer-wmi/predator_sense/* /sys/devices/platform/acer-wmi/platform-profile/platform-profile-*/profile 2>/dev/null || true'"
 EOF
 
 $SUDO udevadm control --reload-rules 2>/dev/null || true
