@@ -35,6 +35,9 @@ Desktop.ini
 hw_test_results.txt
 
 
+# Rust build artifacts
+/target/
+
 # Build artifacts
 build/
 dist/

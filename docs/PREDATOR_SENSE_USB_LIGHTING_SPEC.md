@@ -2,15 +2,15 @@
 
 ## 1. System Overview & Hardware Topology
 
-On the Acer Predator Helios 16 (`PH16-72`), PredatorSense controls all lighting zones across two primary USB HID controllers:
+On the Acer Predator Helios 16 (`PH16-72`), lighting spans two USB HID controllers and the ACPI/WMI Embedded Controller (EC):
 
-| Peripheral Component | Physical Elements | USB VID:PID | HID Usage Page | Interface Number | Addressing Scheme | Responsible Controller |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Rear Cover Logo** | **3 Distinct Zones** (Left Wing, Crown, Right Wing) | `0x0D62:0xBA51` | `0xFF01` | Interface `0` | Subsystem `0x01`, Zone Index `1..3` | `DarfonUSBController.dll` |
-| **Rear Lightbar** | **7 Distinct Zones** (Far Left to Far Right) | `0x0D62:0xBA51` | `0xFF01` | Interface `0` | Subsystem `0x01`, Zone Index `1..7` (or ACPI EC) | `DarfonUSBController.dll` / `AcerECLightbarController.dll` |
-| **Base Logo** | **1 Single Color Zone** | `0x0D62:0xBA51` | `0xFF01` | Interface `0` | Subsystem `0x00` (Direct) | `DarfonUSBController.dll` / ACPI EC |
-| **Keyboard** | **Per-Key RGB Matrix** (126 keys) & **4 Global Zones** | `0x05AF:0x666A` | `0xFF02` | Interface `3` | 504-byte streaming matrix (8x 65B OUT reports) or mode opcodes | `SunrexUSBKeyboard.dll` |
-| **MagKey 3.0 Cluster** | **Dedicated WASD Buttons** (`W`, `A`, `S`, `D`) | `0x05AF:0x666A` | `0xFF02` | Interface `3` | MagKey modes (`0x41`, `0x43`, `0x45`) or per-key matrix slots | `SunrexUSBKeyboard.dll` |
+| Peripheral Component | Physical Elements | Bus / Address | Interface / Path | Addressing Scheme | Responsible Controller |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Rear Cover Logo** | **3 Distinct Zones** (Left Wing, Crown, Right Wing) | USB `0x0D62:0xBA51` (`0xFF01`) | Interface `0` (`hidraw`) | Subsystem `0x01`, Zone Index `1..3` | `DarfonUSBController.dll` / `src/lighting.rs` |
+| **Rear Lightbar** | **7 Distinct Zones** (Far Left to Far Right) | ACPI WMI `7A4DDFE7-5B5D-40B4-8595-4408E0CC7F56` | `/sys/devices/platform/predator-lighting/{lightbar,lightbar_mode}` | WMI Methods `2`, `6`, `20` | `AcerECLightbarController.dll` / `predator_lighting` DKMS |
+| **Base Logo** | **1 Single Color Zone** (below display / near keyboard) | ACPI WMI `7A4DDFE7-5B5D-40B4-8595-4408E0CC7F56` | `/sys/devices/platform/predator-lighting/base_logo` | WMI Methods `10`, `12` | `AcerGamingFunction` / `predator_lighting` DKMS |
+| **Keyboard** | **Per-Key RGB Matrix** (126 keys) & **4 Global Zones** | USB `0x05AF:0x666A` (`0xFF02`) | Interface `3` (`hidraw`) | 504-byte streaming matrix (8× 65B OUT reports) or mode opcodes | `SunrexUSBKeyboard.dll` / `src/lighting.rs` |
+| **MagKey 3.0 Cluster** | **Dedicated WASD Buttons** (`W`, `A`, `S`, `D`) | USB `0x05AF:0x666A` (`0xFF02`) | Interface `3` (`hidraw`) | MagKey modes (`0x41`, `0x43`, `0x45`) or `0x13` matrix preamble | `SunrexUSBKeyboard.dll` / `src/lighting.rs` |
 
 > [!IMPORTANT]
 > The Sunrex Keyboard device (`0x05AF:0x666A`) exposes 4 USB interfaces. Interface 0 is the standard OS boot keyboard input (`usage_page: 0xFF89`). The lighting controller is exclusively located on **Interface 3** (`usage_page: 0xFF02`). Sending lighting commands to Interface 0 will fail silently.
@@ -48,7 +48,7 @@ def calc_checksum(payload_7bytes: list[int]) -> int:
 
 ---
 
-## 3. Rear Cover Logo (3 Zones) & Base Logo (`0x0D62:0xBA51`)
+## 3. Rear Cover Logo (3 Zones) (`0x0D62:0xBA51`)
 
 ### 3.1 Initialization Sequence
 Before transmitting reports, the Darfon controller requires an initial 65-byte output write:
@@ -70,9 +70,11 @@ The rear predator cover logo features 3 individually addressable segments:
 4. **Zone 3 Report**:
    `[0x00, 0x14, 0x01, 0x03, R3, G3, B3, 0x03, Checksum]` (50ms delay)
 
-### 3.3 Base Logo (Chassis Logo - 1 Color)
-- `[0x00, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF5]`
-- `[0x00, 0x14, 0x00, 0x00, Red, Green, Blue, 0x00, Checksum]`
+### 3.3 EC Chassis Lighting (Rear Lightbar & Base Logo)
+On PH16-72, both the 7-zone Rear Lightbar and Base Logo are exclusively EC/WMI-controlled (`GUID 7A4DDFE7-5B5D-40B4-8595-4408E0CC7F56`) via `kernel/predator_lighting.c`:
+- **Rear Lightbar static**: WMI Method `2` (zone enable bitmask) → Method `20` (static mode + brightness `0..100`) → 7× Method `6` (`[0, R, G, B, 8, 1<<zone, 0, 0]`).
+- **Rear Lightbar modes**: WMI Method `2` (all zones enabled) → Method `20` (`[mode(0..4), speed(1..9), brightness*10, 0, 0, 0, 0, 0, 3, 2]`).
+- **Base Logo**: WMI Method `12` (`[1, R, G, B, brightness*10, 0, 0, 0]`) → Method `10` (`[1, 0, 1, 0, 0, 0, 0, 0]`).
 
 ---
 

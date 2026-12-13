@@ -1,0 +1,430 @@
+mod config;
+mod lighting;
+mod sense;
+mod tui;
+mod wallpaper;
+mod worker;
+
+use clap::Parser;
+use config::parse_color;
+use lighting::LightingController;
+use sense::{CheckStatus, SenseController};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "predator-sense",
+    version,
+    about = "Native Rust PredatorSense & Pulsar RGB Control Center for Acer Predator Helios 16 (PH16-72)"
+)]
+struct Cli {
+    /// Launch full-screen Arch-Sense style Ratatui TUI (default when no flags given)
+    #[arg(long)]
+    tui: bool,
+
+    /// Launch TUI in simulated demo mode (safe preview without hardware writes)
+    #[arg(long)]
+    demo: bool,
+
+    /// Run hardware, kernel module, DKMS, udev & HID diagnostics
+    #[arg(long)]
+    doctor: bool,
+
+    /// Show live thermal profile, temps, fan RPMs, GPU & driver status
+    #[arg(long)]
+    status: bool,
+
+    /// Restore saved lighting colors & brightness from settings.json (for systemd boot)
+    #[arg(long)]
+    restore: bool,
+
+    /// Set thermal/performance profile: eco, quiet, balanced, performance, turbo
+    #[arg(long)]
+    profile: Option<String>,
+
+    /// Set fan speed: auto, max, or CPU,GPU percentages (e.g. 60,70)
+    #[arg(long)]
+    fans: Option<String>,
+
+    /// Enable/disable 80% battery charge limiter (on/off)
+    #[arg(long)]
+    battery_limit: Option<String>,
+
+    /// Enable/disable LCD overdrive (on/off)
+    #[arg(long)]
+    lcd_overdrive: Option<String>,
+
+    /// Enable/disable power-off USB charging (on/off)
+    #[arg(long)]
+    usb_charging: Option<String>,
+
+    /// Enable/disable 30s keyboard backlight timeout (on/off)
+    #[arg(long)]
+    backlight_timeout: Option<String>,
+
+    /// Enable/disable boot animation & sound (on/off)
+    #[arg(long)]
+    boot_sound: Option<String>,
+
+    /// Sync all lighting zones to one color (#RRGGBB or R,G,B)
+    #[arg(long)]
+    all: Option<String>,
+
+    /// Sync all lighting zones with active desktop wallpaper (or specified image path)
+    #[arg(long, num_args = 0..=1, default_missing_value = "")]
+    wallpaper: Option<String>,
+
+    /// Set uniform color for Rear Lightbar (7 zones)
+    #[arg(long)]
+    lightbar: Option<String>,
+
+    /// Set 7 individual Rear Lightbar zones: Z1 Z2 Z3 Z4 Z5 Z6 Z7
+    #[arg(long, num_args = 7)]
+    lightbar_7zones: Option<Vec<String>>,
+
+    /// Set Rear Lightbar EC animation mode (static, breathing, wave, zoom, neon)
+    #[arg(long)]
+    lightbar_mode: Option<String>,
+
+    /// Set uniform color for Rear Cover Logo (3 zones)
+    #[arg(long)]
+    cover_logo: Option<String>,
+
+    /// Set 3 individual Cover Logo zones: Left Crown Right
+    #[arg(long, num_args = 3)]
+    cover_logo_3zones: Option<Vec<String>>,
+
+    /// Set Cover Logo animation mode (static, breathing, wave, zoom, neon)
+    #[arg(long)]
+    cover_logo_mode: Option<String>,
+
+    /// Set Base Logo (near keyboard) color
+    #[arg(long)]
+    base_logo: Option<String>,
+
+    /// Set uniform color for MagKey 3.0 WASD cluster
+    #[arg(long)]
+    magkey: Option<String>,
+
+    /// Set individual MagKey 3.0 colors: W A S D
+    #[arg(long, num_args = 4)]
+    magkey_wasd: Option<Vec<String>>,
+
+    /// Set uniform static color for Keyboard
+    #[arg(long)]
+    keyboard: Option<String>,
+
+    /// Set 4 Keyboard zones: Left MidLeft MidRight Numpad
+    #[arg(long, num_args = 4)]
+    kb_zones: Option<Vec<String>>,
+
+    /// Set Keyboard hardware animation mode (wave, ripple, neon, matrix, rainbow, ...)
+    #[arg(long)]
+    kb_mode: Option<String>,
+
+    /// Brightness level 0-10
+    #[arg(short, long)]
+    brightness: Option<u8>,
+
+    /// Animation speed 1-9 (default: 5)
+    #[arg(long, default_value_t = 5)]
+    speed: u8,
+}
+
+fn parse_on_off(val: &str, flag: &str) -> Result<bool, String> {
+    match val.trim().to_lowercase().as_str() {
+        "on" | "1" | "true" | "enable" => Ok(true),
+        "off" | "0" | "false" | "disable" => Ok(false),
+        _ => Err(format!("Invalid value '{}' for {} (expected on/off)", val, flag)),
+    }
+}
+
+fn print_doctor(sense: &SenseController) {
+    println!("=== PredatorSense Doctor (PH16-72) ===");
+    let mut issues = 0usize;
+    for chk in sense.run_doctor() {
+        let tag = match chk.status {
+            CheckStatus::Pass => "PASS",
+            CheckStatus::Warn => {
+                issues += 1;
+                "WARN"
+            }
+            CheckStatus::Fail => {
+                issues += 1;
+                "FAIL"
+            }
+        };
+        println!("  [{tag}] {}: {}", chk.name, chk.detail);
+        if let Some(fix) = chk.fix {
+            println!("         Fix: {fix}");
+        }
+    }
+    if issues == 0 {
+        println!("\nAll systems healthy!");
+    } else {
+        println!("\nFound {issues} issue(s). Run the suggested fix commands above.");
+    }
+}
+
+fn print_status(sense: &mut SenseController) {
+    let tel = sense.get_telemetry(true);
+    println!("=== Acer Predator Helios 16 (PH16-72) Status ===");
+    println!("  Thermal Profile: {}", tel.profile.as_deref().unwrap_or("N/A"));
+    println!(
+        "  CPU / GPU / Sys: {} / {} / {}",
+        tel.cpu_temp_c.map(|t| format!("{t:.1}°C")).unwrap_or_else(|| "N/A".into()),
+        tel.gpu_temp_c.map(|t| format!("{t:.1}°C")).unwrap_or_else(|| "N/A".into()),
+        tel.sys_temp_c.map(|t| format!("{t:.1}°C")).unwrap_or_else(|| "N/A".into()),
+    );
+    println!(
+        "  CPU / GPU Fans:  {} / {}",
+        tel.cpu_fan_rpm.map(|r| format!("{r} RPM")).unwrap_or_else(|| "N/A".into()),
+        tel.gpu_fan_rpm.map(|r| format!("{r} RPM")).unwrap_or_else(|| "N/A".into()),
+    );
+    if let Some(ref gname) = tel.gpu_name {
+        println!(
+            "  GPU:             {} ({:.0}% util, {:.0}/{:.0} MiB, {:.1}W)",
+            gname,
+            tel.gpu_util_pct.unwrap_or(0.0),
+            tel.gpu_vram_used_mb.unwrap_or(0.0),
+            tel.gpu_vram_total_mb.unwrap_or(0.0),
+            tel.gpu_power_w.unwrap_or(0.0),
+        );
+    }
+    if let Some(bat) = tel.battery_pct {
+        println!(
+            "  Battery:         {}% ({})",
+            bat,
+            tel.battery_status.as_deref().unwrap_or("Unknown")
+        );
+    }
+}
+
+fn run() -> Result<(), String> {
+    let cli = Cli::parse();
+
+    let has_cli_action = cli.doctor
+        || cli.status
+        || cli.restore
+        || cli.profile.is_some()
+        || cli.fans.is_some()
+        || cli.battery_limit.is_some()
+        || cli.lcd_overdrive.is_some()
+        || cli.usb_charging.is_some()
+        || cli.backlight_timeout.is_some()
+        || cli.boot_sound.is_some()
+        || cli.all.is_some()
+        || cli.wallpaper.is_some()
+        || cli.lightbar.is_some()
+        || cli.lightbar_7zones.is_some()
+        || cli.lightbar_mode.is_some()
+        || cli.cover_logo.is_some()
+        || cli.cover_logo_3zones.is_some()
+        || cli.cover_logo_mode.is_some()
+        || cli.base_logo.is_some()
+        || cli.magkey.is_some()
+        || cli.magkey_wasd.is_some()
+        || cli.keyboard.is_some()
+        || cli.kb_zones.is_some()
+        || cli.kb_mode.is_some()
+        || cli.brightness.is_some();
+
+    if cli.tui || cli.demo || !has_cli_action {
+        return tui::run_tui(cli.demo);
+    }
+
+    let mut sense = SenseController::new(false);
+    if cli.doctor {
+        print_doctor(&sense);
+    }
+    if let Some(ref prof) = cli.profile {
+        let msg = sense.set_thermal_profile(prof)?;
+        println!("[+] {msg}");
+    }
+    if let Some(ref fans) = cli.fans {
+        let lower = fans.trim().to_lowercase();
+        let (c, g) = if lower == "auto" {
+            (0, 0)
+        } else if lower == "max" {
+            (100, 100)
+        } else if let Some((cs, gs)) = lower.split_once(',') {
+            let c = cs.trim().parse::<u8>().map_err(|_| "Invalid CPU fan %".to_string())?;
+            let g = gs.trim().parse::<u8>().map_err(|_| "Invalid GPU fan %".to_string())?;
+            (c, g)
+        } else {
+            let v = lower.parse::<u8>().map_err(|_| "Invalid fan %".to_string())?;
+            (v, v)
+        };
+        let msg = sense.set_fan_speed(c, g)?;
+        println!("[+] {msg}");
+    }
+    for (flag, key, name) in [
+        (&cli.battery_limit, "battery_limiter", "--battery-limit"),
+        (&cli.lcd_overdrive, "lcd_override", "--lcd-overdrive"),
+        (&cli.usb_charging, "usb_charging", "--usb-charging"),
+        (&cli.backlight_timeout, "backlight_timeout", "--backlight-timeout"),
+        (&cli.boot_sound, "boot_animation_sound", "--boot-sound"),
+    ] {
+        if let Some(val) = flag {
+            let en = parse_on_off(val, name)?;
+            let msg = sense.set_toggle(key, en)?;
+            println!("[+] {msg}");
+        }
+    }
+    if cli.status {
+        print_status(&mut sense);
+    }
+
+    let has_lighting_cmd = cli.restore
+        || cli.all.is_some()
+        || cli.wallpaper.is_some()
+        || cli.lightbar.is_some()
+        || cli.lightbar_7zones.is_some()
+        || cli.lightbar_mode.is_some()
+        || cli.cover_logo.is_some()
+        || cli.cover_logo_3zones.is_some()
+        || cli.cover_logo_mode.is_some()
+        || cli.base_logo.is_some()
+        || cli.magkey.is_some()
+        || cli.magkey_wasd.is_some()
+        || cli.keyboard.is_some()
+        || cli.kb_zones.is_some()
+        || cli.kb_mode.is_some();
+
+    if !has_lighting_cmd && cli.brightness.is_none() {
+        return Ok(());
+    }
+
+    let mut lighting = LightingController::new(false);
+
+    if cli.restore {
+        let rep = lighting.restore_saved();
+        if rep.all_ok() {
+            println!("[+] Restored saved lighting state.");
+        } else {
+            eprintln!("[!] Partial restore — failed: {}", rep.failed_names().join(", "));
+        }
+        return Ok(());
+    }
+
+    if let Some(b) = cli.brightness {
+        if !has_lighting_cmd {
+            let rep = lighting.apply_brightness(b);
+            if rep.all_ok() {
+                println!("[+] Brightness set to {b}/10 across all devices.");
+            } else {
+                eprintln!("[!] Brightness {b}/10 partial — failed: {}", rep.failed_names().join(", "));
+            }
+            return Ok(());
+        }
+    }
+
+    if let Some(ref wp) = cli.wallpaper {
+        let path = if wp.is_empty() { None } else { Some(wp.as_str()) };
+        let theme = wallpaper::create_theme_from_wallpaper(path)?;
+        let mut failed = Vec::new();
+        if lighting.set_lightbar_7zones(theme.lightbar_zones, cli.brightness).is_err() {
+            failed.push("lightbar");
+        }
+        if lighting.set_base_logo(theme.base_logo, cli.brightness).is_err() {
+            failed.push("base_logo");
+        }
+        if lighting.set_magkey_cluster(theme.primary, cli.brightness).is_err() {
+            failed.push("magkey");
+        }
+        if lighting.set_keyboard_zones(theme.keyboard_zones, cli.brightness).is_err() {
+            failed.push("keyboard");
+        }
+        if lighting.set_cover_logo_3zones(theme.cover_logo_zones, cli.brightness).is_err() {
+            failed.push("cover_logo");
+        }
+        if failed.is_empty() {
+            println!("[+] Synced all lighting zones with wallpaper: {}", theme.wallpaper);
+        } else {
+            eprintln!("[!] Wallpaper synced with failures: {}", failed.join(", "));
+        }
+    }
+
+    if let Some(ref c) = cli.all {
+        let rgb = parse_color(c)?;
+        let rep = lighting.set_all(rgb, cli.brightness);
+        if rep.all_ok() {
+            println!("[+] All lighting zones synced to {c}.");
+        } else {
+            eprintln!("[!] Partial sync — failed: {}", rep.failed_names().join(", "));
+        }
+    }
+    if let Some(ref c) = cli.lightbar {
+        lighting.set_lightbar_uniform(parse_color(c)?, cli.brightness)?;
+        println!("[+] Rear Lightbar set to {c}.");
+    }
+    if let Some(ref zs) = cli.lightbar_7zones {
+        let mut arr = [[0u8; 3]; 7];
+        for (i, s) in zs.iter().enumerate() {
+            arr[i] = parse_color(s)?;
+        }
+        lighting.set_lightbar_7zones(arr, cli.brightness)?;
+        println!("[+] Rear Lightbar 7 zones applied.");
+    }
+    if let Some(ref m) = cli.lightbar_mode {
+        lighting.set_lightbar_mode(m, cli.speed, cli.brightness)?;
+        println!("[+] Rear Lightbar mode set to {m}.");
+    }
+    if let Some(ref c) = cli.cover_logo {
+        lighting.set_cover_logo_uniform(parse_color(c)?, cli.brightness)?;
+        println!("[+] Cover Logo set to {c}.");
+    }
+    if let Some(ref zs) = cli.cover_logo_3zones {
+        let arr = [parse_color(&zs[0])?, parse_color(&zs[1])?, parse_color(&zs[2])?];
+        lighting.set_cover_logo_3zones(arr, cli.brightness)?;
+        println!("[+] Cover Logo 3 zones applied.");
+    }
+    if let Some(ref m) = cli.cover_logo_mode {
+        lighting.set_cover_logo_mode(m, cli.speed, cli.brightness)?;
+        println!("[+] Cover Logo mode set to {m}.");
+    }
+    if let Some(ref c) = cli.base_logo {
+        lighting.set_base_logo(parse_color(c)?, cli.brightness)?;
+        println!("[+] Base Logo set to {c}.");
+    }
+    if let Some(ref c) = cli.magkey {
+        lighting.set_magkey_cluster(parse_color(c)?, cli.brightness)?;
+        println!("[+] MagKey WASD set to {c}.");
+    }
+    if let Some(ref zs) = cli.magkey_wasd {
+        let arr = [
+            parse_color(&zs[0])?,
+            parse_color(&zs[1])?,
+            parse_color(&zs[2])?,
+            parse_color(&zs[3])?,
+        ];
+        lighting.set_magkey_individual(arr, cli.brightness)?;
+        println!("[+] MagKey WASD individual colors applied.");
+    }
+    if let Some(ref c) = cli.keyboard {
+        lighting.set_keyboard_static(parse_color(c)?, cli.brightness)?;
+        println!("[+] Keyboard set to {c}.");
+    }
+    if let Some(ref zs) = cli.kb_zones {
+        let arr = [
+            parse_color(&zs[0])?,
+            parse_color(&zs[1])?,
+            parse_color(&zs[2])?,
+            parse_color(&zs[3])?,
+        ];
+        lighting.set_keyboard_zones(arr, cli.brightness)?;
+        println!("[+] Keyboard 4 zones applied.");
+    }
+    if let Some(ref m) = cli.kb_mode {
+        lighting.set_keyboard_mode(m, cli.speed, cli.brightness)?;
+        println!("[+] Keyboard mode set to {m}.");
+    }
+
+    Ok(())
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("[!] Error: {e}");
+        std::process::exit(1);
+    }
+}

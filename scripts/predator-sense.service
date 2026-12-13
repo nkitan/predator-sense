@@ -1,0 +1,11 @@
+[Unit]
+Description=Restore Acer Predator Helios 16 (PH16-72) Lighting State
+After=multi-user.target systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/predator-sense --restore
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

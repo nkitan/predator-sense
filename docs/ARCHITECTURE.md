@@ -1,0 +1,44 @@
+# Architecture & Hardware Integration (PH16-72)
+
+## Module Overview
+
+```text
+src/
+├── main.rs        # Clap CLI entrypoint, --tui / --demo / --doctor / --status / --restore
+├── tui.rs         # Arch-Sense Layout C Ratatui TUI (sensor cards, chassis map, unified controls, modals)
+├── worker.rs      # Background mpsc worker thread for non-blocking HID, sysfs, and telemetry I/O
+├── lighting.rs    # Sunrex USB HID, Darfon USB HID, and EC sysfs lighting controller
+├── sense.rs       # Linuwu-Sense (acer-wmi) profiles, fan control, toggles, telemetry, and Doctor checks
+├── wallpaper.rs   # Desktop wallpaper detection (GNOME/swww/hyprpaper/pywal) & native image quantization
+└── config.rs      # Persistent XDG JSON state (~/.config/predator-lights/settings.json) & color parsing
+
+kernel/
+├── predator_lighting.c  # Linux ACPI/WMI platform driver for 7-zone Rear Lightbar & Base Logo
+├── Makefile             # Out-of-tree kbuild Makefile
+└── dkms.conf            # DKMS definition for automatic rebuilds across kernel upgrades
+
+scripts/
+├── install-module.sh      # DKMS build/install + unified udev rules for HID, EC lighting, and acer-wmi
+└── predator-sense.service # Optional systemd oneshot unit running `predator-sense --restore` on boot
+```
+
+## Hardware Interfaces
+
+| Subsystem | Physical Hardware | Linux Interface | Driver |
+| :--- | :--- | :--- | :--- |
+| Thermal Profiles | Eco / Quiet / Balanced / Performance / Turbo | `/sys/devices/platform/acer-wmi/platform-profile/*/profile` | `linuwu_sense` |
+| Fan Control & RPM | CPU & GPU Fans (Auto / Max / Custom %) | `/sys/devices/platform/acer-wmi/predator_sense/fan_speed`, `hwmon*/fan{1,2}_input` | `linuwu_sense` |
+| Hardware Toggles | Battery 80% Limit, LCD Overdrive, USB Charging, Backlight Timeout, Boot Sound, Calibration | `/sys/devices/platform/acer-wmi/predator_sense/*` | `linuwu_sense` |
+| Rear Lightbar | 7 physical zones + 5 EC animation modes | `/sys/devices/platform/predator-lighting/{lightbar,lightbar_mode}` | `predator_lighting` (DKMS) |
+| Base Logo | 1 zone below display / near keyboard | `/sys/devices/platform/predator-lighting/base_logo` | `predator_lighting` (DKMS) |
+| Rear Cover Logo | 3 zones (Left Wing, Crown, Right Wing) | USB HID `0x0D62:0xBA51` (Interface 0, `hidraw`) | Direct HID (`hidapi`) |
+| Keyboard & MagKey | 126-key matrix, 4 zones, WASD MagKey 3.0, 25 effects | USB HID `0x05AF:0x666A` (Interface 3, `hidraw`) | Direct HID (`hidapi`) |
+
+## Persistence & Boot Restore
+
+1. Every lighting update persists to `~/.config/predator-lights/settings.json` atomically via write-then-rename.
+2. Enable automatic boot restore:
+   ```bash
+   sudo cp scripts/predator-sense.service /etc/systemd/system/
+   sudo systemctl enable predator-sense.service
+   ```

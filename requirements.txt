@@ -1,7 +1,0 @@
-hidapi>=0.14.0
-openrgb-python>=0.3.6
-pywal>=3.3.0
-pillow>=9.0.0
-textual>=0.80.0
-rich>=13.0.0
-windows-curses>=2.3.0; sys_platform == 'win32'

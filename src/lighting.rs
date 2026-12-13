@@ -1,0 +1,653 @@
+use crate::config::{AppState, Rgb};
+use hidapi::{HidApi, HidDevice};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
+
+// Hardware USB Identifiers (PH16-72)
+pub const KEYBOARD_VID: u16 = 0x05AF;
+pub const KEYBOARD_PID: u16 = 0x666A;
+pub const KEYBOARD_USAGE_PAGE: u16 = 0xFF02;
+pub const KEYBOARD_INTERFACE: i32 = 3;
+
+pub const DARFON_VID: u16 = 0x0D62;
+pub const DARFON_PID: u16 = 0xBA51;
+pub const DARFON_USAGE_PAGE: u16 = 0xFF01;
+pub const DARFON_INTERFACE: i32 = 0;
+
+pub const SYSFS_PLATFORM: &str = "/sys/devices/platform/predator-lighting";
+
+pub const KEYBOARD_MODES: &[(&str, u8)] = &[
+    ("off", 0x00),
+    ("static", 0x01),
+    ("breathing", 0x03),
+    ("wave", 0x05),
+    ("zoom", 0x06),
+    ("shifter", 0x08),
+    ("neon", 0x12),
+    ("meteor", 0x22),
+    ("twinkle", 0x25),
+    ("ripple", 0x26),
+    ("snake", 0x27),
+    ("rainbow", 0x28),
+    ("fireball", 0x29),
+    ("snow", 0x2A),
+    ("heartbeat", 0x2B),
+    ("slash", 0x2C),
+    ("blasting", 0x2D),
+    ("stack", 0x2E),
+    ("motion_point", 0x2F),
+    ("dazzling", 0x30),
+    ("matrix", 0x31),
+    ("snake_rainbow", 0x32),
+    ("mag_static", 0x41),
+    ("mag_wave", 0x43),
+    ("mag_neon", 0x45),
+];
+
+pub const DARFON_MODES: &[(&str, u8)] = &[
+    ("static", 0x00),
+    ("breathing", 0x01),
+    ("wave", 0x02),
+    ("zoom", 0x03),
+    ("neon", 0x04),
+];
+
+pub const EC_LIGHTBAR_MODES: &[(&str, u8)] = &[
+    ("static", 0),
+    ("breathing", 1),
+    ("wave", 2),
+    ("zoom", 3),
+    ("neon", 4),
+];
+
+// Hardware Matrix Index Table for Sunrex Keyboard (PID 0x666A, 128 slots)
+pub const MATRIX_INDICES_666A: [i16; 128] = [
+    5, 4, 3, 2, 1, 0, 11, -1, -1, -1, 7, 6, 17, 92, -1, 8,
+    13, 12, 23, 16, 9, 14, 19, 18, 41, 22, 15, 20, 25, 24, -1, 28,
+    21, 26, 31, 30, -1, 34, 27, 32, 37, 36, -1, 40, 33, 38, 43, 42,
+    -1, 46, 39, 44, 49, 48, -1, 52, 45, 50, 55, 54, 59, 58, 51, 56,
+    61, 60, -1, 64, 57, 62, 67, 66, 65, 70, 63, 68, 73, 72, 83, -1,
+    69, 74, 91, 78, 89, 88, 93, -1, -1, 84, 94, -1, -1, -1, -1, 90,
+    95, -1, -1, 98, 100, 99, 101, 108, 96, 102, 97, 114, 107, 106, 105, 104,
+    103, -1, 113, 112, 111, 110, 109, -1, 119, -1, 117, 116, 115, -1, -1, -1,
+];
+
+fn key_zone_index(key_id: i16) -> usize {
+    match key_id {
+        // Zone 0: Far Left
+        5 | 4 | 3 | 2 | 1 | 0 | 7 | 12 | 11 | 17 | 16 | 22 | 15 | 21 | 9 | 14 => 0,
+        // Zone 1: Mid-Left
+        8 | 13 | 19 | 25 | 18 | 24 | 29 | 23 | 28 | 33 | 27 | 32 | 37 | 26 | 31 | 36 | 20 | 6 => 1,
+        // Zone 2: Mid-Right
+        30 | 35 | 40 | 45 | 34 | 39 | 44 | 49 | 55 | 61 | 67 | 72 | 38 | 43 | 48 | 54 | 60
+        | 66 | 71 | 110 | 42 | 47 | 53 | 59 | 65 | 70 | 76 | 41 | 46 | 52 | 58 | 64 | 75 | 51
+        | 69 => 2,
+        // Zone 3: Numpad / Navigation
+        50 | 56 | 62 | 68 | 73 | 82 | 80 | 78 | 83 | 98 | 104 | 91 | 92 | 88 | 89 | 90 | 74
+        | 79 | 81 | 87 | 97 | 103 | 108 | 107 | 84 | 96 | 102 | 106 | 86 | 95 | 101 | 85 | 94
+        | 100 | 105 | 93 | 99 | 109 => 3,
+        _ => 0,
+    }
+}
+
+/// One's complement bitwise NOT checksum (~sum(payload)) & 0xFF
+pub fn calc_checksum(payload: &[u8; 7]) -> u8 {
+    let sum: u32 = payload.iter().map(|&b| b as u32).sum();
+    (!(sum as u8)) & 0xFF
+}
+
+pub fn make_9byte_report(payload: [u8; 7]) -> [u8; 9] {
+    let cs = calc_checksum(&payload);
+    [
+        0x00, payload[0], payload[1], payload[2], payload[3], payload[4], payload[5], payload[6],
+        cs,
+    ]
+}
+
+pub fn kb_b_inv(ui_level: u8) -> u8 {
+    10u8.saturating_sub(ui_level.min(10))
+}
+
+fn scale_channel(c: u8, brightness: u8) -> u8 {
+    ((c as f32) * (brightness.min(10) as f32) / 10.0).round() as u8
+}
+
+#[derive(Debug, Clone)]
+pub struct SyncReport {
+    pub results: HashMap<String, Result<(), String>>,
+}
+
+impl SyncReport {
+    pub fn all_ok(&self) -> bool {
+        self.results.values().all(|r| r.is_ok())
+    }
+
+    pub fn failed_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .results
+            .iter()
+            .filter_map(|(k, v)| if v.is_err() { Some(k.clone()) } else { None })
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+pub struct LightingController {
+    pub state: AppState,
+    pub state_path: PathBuf,
+    pub sysfs_base: PathBuf,
+    pub demo: bool,
+}
+
+impl LightingController {
+    pub fn new(demo: bool) -> Self {
+        let state_path = AppState::default_path();
+        let state = AppState::load(&state_path);
+        Self {
+            state,
+            state_path,
+            sysfs_base: PathBuf::from(SYSFS_PLATFORM),
+            demo,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_paths(state_path: PathBuf, sysfs_base: PathBuf, demo: bool) -> Self {
+        let state = AppState::load(&state_path);
+        Self {
+            state,
+            state_path,
+            sysfs_base,
+            demo,
+        }
+    }
+
+    fn save_state(&self) {
+        if !self.demo {
+            let _ = self.state.save(&self.state_path);
+        }
+    }
+
+    fn open_hid(vid: u16, pid: u16, iface: i32, usage_page: u16) -> Result<HidDevice, String> {
+        let api = HidApi::new().map_err(|e| format!("HID init failed: {}", e))?;
+        let mut matched = Vec::new();
+        for dev in api.device_list() {
+            if dev.vendor_id() == vid && dev.product_id() == pid {
+                if dev.interface_number() == iface || dev.usage_page() == usage_page {
+                    matched.push(dev.path().to_owned());
+                }
+            }
+        }
+        for path in matched {
+            if let Ok(handle) = api.open_path(&path) {
+                return Ok(handle);
+            }
+        }
+        Err(format!(
+            "Failed to open USB HID {:04x}:{:04x} (iface {}, check udev rules)",
+            vid, pid, iface
+        ))
+    }
+
+    fn send_feature(dev: &HidDevice, report: [u8; 9]) -> Result<(), String> {
+        dev.send_feature_report(&report)
+            .map_err(|e| format!("HID feature report failed: {}", e))
+    }
+
+    fn write_hid(dev: &HidDevice, data: &[u8]) -> Result<(), String> {
+        let n = dev
+            .write(data)
+            .map_err(|e| format!("HID write failed: {}", e))?;
+        if n != data.len() {
+            return Err(format!("Short HID write: {}/{}", n, data.len()));
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // EC Rear Lightbar (7 Zones) & Base Logo (1 Zone)
+    // ------------------------------------------------------------------
+
+    fn lightbar_path(&self) -> PathBuf {
+        self.sysfs_base.join("lightbar")
+    }
+
+    fn lightbar_mode_path(&self) -> PathBuf {
+        self.sysfs_base.join("lightbar_mode")
+    }
+
+    fn base_logo_path(&self) -> PathBuf {
+        self.sysfs_base.join("base_logo")
+    }
+
+    fn write_ec_sysfs(path: &Path, payload: &str, name: &str) -> Result<(), String> {
+        if !path.exists() {
+            return Err(format!(
+                "{} unavailable: predator_lighting kernel module not loaded (run: sudo bash scripts/install-module.sh)",
+                name
+            ));
+        }
+        fs::write(path, format!("{}\n", payload)).map_err(|e| {
+            format!(
+                "Failed writing {} ({}): {} (run: sudo bash scripts/install-module.sh)",
+                name,
+                path.display(),
+                e
+            )
+        })
+    }
+
+    pub fn set_lightbar_7zones(&mut self, zones: [Rgb; 7], brightness: Option<u8>) -> Result<(), String> {
+        self.state.lightbar_zones = zones;
+        self.state.lightbar_mode = "static".to_string();
+        let active_b = if let Some(b) = brightness {
+            let b = b.min(10);
+            self.state.lightbar_brightness = Some(b);
+            b
+        } else {
+            self.state.device_brightness("lightbar")
+        };
+        self.save_state();
+        if self.demo {
+            return Ok(());
+        }
+        let hexes: Vec<String> = zones
+            .iter()
+            .map(|c| format!("{:02x}{:02x}{:02x}", c[0], c[1], c[2]))
+            .collect();
+        let payload = format!("{} {}", active_b, hexes.join(" "));
+        Self::write_ec_sysfs(&self.lightbar_path(), &payload, "Rear Lightbar")
+    }
+
+    pub fn set_lightbar_uniform(&mut self, rgb: Rgb, brightness: Option<u8>) -> Result<(), String> {
+        self.set_lightbar_7zones([rgb; 7], brightness)
+    }
+
+    pub fn set_lightbar_mode(&mut self, mode: &str, speed: u8, brightness: Option<u8>) -> Result<(), String> {
+        let mode_lower = mode.to_lowercase();
+        let mode_id = EC_LIGHTBAR_MODES
+            .iter()
+            .find(|(k, _)| *k == mode_lower)
+            .map(|(_, v)| *v)
+            .ok_or_else(|| format!("Unknown lightbar mode '{}'", mode))?;
+        self.state.lightbar_mode = mode_lower;
+        self.state.anim_speed = speed.clamp(1, 9);
+        let active_b = if let Some(b) = brightness {
+            let b = b.min(10);
+            self.state.lightbar_brightness = Some(b);
+            b
+        } else {
+            self.state.device_brightness("lightbar")
+        };
+        self.save_state();
+        if self.demo {
+            return Ok(());
+        }
+        let payload = format!("{} {} {}", mode_id, self.state.anim_speed, active_b);
+        Self::write_ec_sysfs(&self.lightbar_mode_path(), &payload, "Rear Lightbar mode")
+    }
+
+    pub fn set_base_logo(&mut self, rgb: Rgb, brightness: Option<u8>) -> Result<(), String> {
+        self.state.base_logo_rgb = rgb;
+        let active_b = if let Some(b) = brightness {
+            let b = b.min(10);
+            self.state.base_logo_brightness = Some(b);
+            b
+        } else {
+            self.state.device_brightness("base_logo")
+        };
+        self.save_state();
+        if self.demo {
+            return Ok(());
+        }
+        let payload = format!("{} {:02x}{:02x}{:02x}", active_b, rgb[0], rgb[1], rgb[2]);
+        Self::write_ec_sysfs(&self.base_logo_path(), &payload, "Base Logo")
+    }
+
+    // ------------------------------------------------------------------
+    // Darfon Cover Logo (3 Zones) (0x0D62:0xBA51)
+    // ------------------------------------------------------------------
+
+    pub fn set_cover_logo_3zones(&mut self, zones: [Rgb; 3], brightness: Option<u8>) -> Result<(), String> {
+        self.state.cover_logo_zones = zones;
+        self.state.cover_logo_mode = "static".to_string();
+        let active_b = if let Some(b) = brightness {
+            let b = b.min(10);
+            self.state.cover_logo_brightness = Some(b);
+            b
+        } else {
+            self.state.device_brightness("cover_logo")
+        };
+        self.save_state();
+        if self.demo {
+            return Ok(());
+        }
+        let dev = Self::open_hid(DARFON_VID, DARFON_PID, DARFON_INTERFACE, DARFON_USAGE_PAGE)?;
+        let mut init_pkt = [0u8; 65];
+        init_pkt[1] = 0x41;
+        init_pkt[2] = 0x01;
+        Self::write_hid(&dev, &init_pkt)?;
+        thread::sleep(Duration::from_millis(10));
+
+        let b_byte = (active_b.min(10)) * 10;
+        Self::send_feature(&dev, make_9byte_report([0x08, 0x01, 0x01, 0x05, b_byte, 0x01, 0x00]))?;
+        thread::sleep(Duration::from_millis(50));
+
+        for (idx, rgb) in zones.iter().enumerate() {
+            Self::send_feature(
+                &dev,
+                make_9byte_report([0x14, 0x01, (idx + 1) as u8, rgb[0], rgb[1], rgb[2], 0x03]),
+            )?;
+            thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
+    pub fn set_cover_logo_uniform(&mut self, rgb: Rgb, brightness: Option<u8>) -> Result<(), String> {
+        self.set_cover_logo_3zones([rgb; 3], brightness)
+    }
+
+    pub fn set_cover_logo_mode(&mut self, mode: &str, speed: u8, brightness: Option<u8>) -> Result<(), String> {
+        let mode_lower = mode.to_lowercase();
+        let mode_id = DARFON_MODES
+            .iter()
+            .find(|(k, _)| *k == mode_lower)
+            .map(|(_, v)| *v)
+            .ok_or_else(|| format!("Unknown cover logo mode '{}'", mode))?;
+        self.state.cover_logo_mode = mode_lower;
+        self.state.anim_speed = speed.clamp(1, 9);
+        let active_b = if let Some(b) = brightness {
+            let b = b.min(10);
+            self.state.cover_logo_brightness = Some(b);
+            b
+        } else {
+            self.state.device_brightness("cover_logo")
+        };
+        self.save_state();
+        if self.demo {
+            return Ok(());
+        }
+        let dev = Self::open_hid(DARFON_VID, DARFON_PID, DARFON_INTERFACE, DARFON_USAGE_PAGE)?;
+        let mut init_pkt = [0u8; 65];
+        init_pkt[1] = 0x41;
+        init_pkt[2] = 0x01;
+        Self::write_hid(&dev, &init_pkt)?;
+        thread::sleep(Duration::from_millis(10));
+
+        let b_byte = (active_b.min(10)) * 10;
+        Self::send_feature(
+            &dev,
+            make_9byte_report([0x08, 0x00, 0x02, 0x05, self.state.anim_speed, b_byte, 0x01]),
+        )?;
+        thread::sleep(Duration::from_millis(20));
+        Self::send_feature(
+            &dev,
+            make_9byte_report([0x14, 0x00, 0x05, mode_id, self.state.anim_speed, b_byte, 0x00]),
+        )?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Sunrex Keyboard & MagKey 3.0 (0x05AF:0x666A, Interface 3)
+    // ------------------------------------------------------------------
+
+    fn stream_matrix(dev: &HidDevice, buf: &[u8; 504], is_mag: bool, active_b: u8) -> Result<(), String> {
+        let pre_opcode = if is_mag { 0x13 } else { 0x12 };
+        Self::send_feature(dev, make_9byte_report([pre_opcode, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00]))?;
+
+        for chunk_idx in 0..8 {
+            let mut pkt = [0u8; 65];
+            let start = chunk_idx * 64;
+            let end = (start + 64).min(504);
+            pkt[1..1 + (end - start)].copy_from_slice(&buf[start..end]);
+            Self::write_hid(dev, &pkt)?;
+            thread::sleep(Duration::from_millis(2));
+        }
+
+        Self::send_feature(
+            dev,
+            make_9byte_report([0x08, 0x02, 0x33, 0x05, active_b.min(10), 0x08, 0x01]),
+        )?;
+        Ok(())
+    }
+
+    pub fn set_keyboard_static(&mut self, rgb: Rgb, brightness: Option<u8>) -> Result<(), String> {
+        self.state.kb_zones = None;
+        self.state.kb_rgb = rgb;
+        self.state.kb_mode = "static".to_string();
+        let active_b = if let Some(b) = brightness {
+            let b = b.min(10);
+            self.state.keyboard_brightness = Some(b);
+            b
+        } else {
+            self.state.device_brightness("keyboard")
+        };
+        self.save_state();
+        if self.demo {
+            return Ok(());
+        }
+        let dev = Self::open_hid(KEYBOARD_VID, KEYBOARD_PID, KEYBOARD_INTERFACE, KEYBOARD_USAGE_PAGE)?;
+        let b_inv = kb_b_inv(active_b);
+        Self::send_feature(&dev, make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))?;
+        Self::send_feature(&dev, make_9byte_report([0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]))?;
+        Self::send_feature(&dev, make_9byte_report([0x14, 0x00, 0x00, rgb[0], rgb[1], rgb[2], 0x00]))?;
+        Self::send_feature(&dev, make_9byte_report([0x08, 0x02, 0x01, b_inv, 0x05, 0x00, 0x00]))?;
+        Self::send_feature(&dev, make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))?;
+        Ok(())
+    }
+
+    pub fn set_keyboard_zones(&mut self, zones: [Rgb; 4], brightness: Option<u8>) -> Result<(), String> {
+        self.state.kb_zones = Some(zones);
+        self.state.kb_mode = "static".to_string();
+        let active_b = if let Some(b) = brightness {
+            let b = b.min(10);
+            self.state.keyboard_brightness = Some(b);
+            b
+        } else {
+            self.state.device_brightness("keyboard")
+        };
+        self.save_state();
+        if self.demo {
+            return Ok(());
+        }
+        let dev = Self::open_hid(KEYBOARD_VID, KEYBOARD_PID, KEYBOARD_INTERFACE, KEYBOARD_USAGE_PAGE)?;
+        let mut buf = [0u8; 504];
+        for (slot, &key_id) in MATRIX_INDICES_666A.iter().enumerate() {
+            if key_id >= 0 && slot * 4 + 3 < 504 {
+                let rgb = zones[key_zone_index(key_id)];
+                buf[slot * 4] = 0x00;
+                buf[slot * 4 + 1] = scale_channel(rgb[0], active_b);
+                buf[slot * 4 + 2] = scale_channel(rgb[1], active_b);
+                buf[slot * 4 + 3] = scale_channel(rgb[2], active_b);
+            }
+        }
+        Self::stream_matrix(&dev, &buf, false, active_b)
+    }
+
+    pub fn set_keyboard_mode(&mut self, mode: &str, speed: u8, brightness: Option<u8>) -> Result<(), String> {
+        let mode_lower = mode.to_lowercase();
+        let mode_id = KEYBOARD_MODES
+            .iter()
+            .find(|(k, _)| *k == mode_lower)
+            .map(|(_, v)| *v)
+            .ok_or_else(|| format!("Unknown keyboard mode '{}'", mode))?;
+        self.state.kb_mode = mode_lower;
+        self.state.anim_speed = speed.clamp(1, 9);
+        let active_b = if let Some(b) = brightness {
+            let b = b.min(10);
+            self.state.keyboard_brightness = Some(b);
+            b
+        } else {
+            self.state.device_brightness("keyboard")
+        };
+        self.save_state();
+        if self.demo {
+            return Ok(());
+        }
+        let dev = Self::open_hid(KEYBOARD_VID, KEYBOARD_PID, KEYBOARD_INTERFACE, KEYBOARD_USAGE_PAGE)?;
+        let b_inv = kb_b_inv(active_b);
+        Self::send_feature(&dev, make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))?;
+        Self::send_feature(&dev, make_9byte_report([0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]))?;
+        Self::send_feature(
+            &dev,
+            make_9byte_report([0x08, 0x02, mode_id, b_inv, self.state.anim_speed, 0x01, 0x00]),
+        )?;
+        Self::send_feature(&dev, make_9byte_report([0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))?;
+        Self::send_feature(&dev, make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))?;
+        Ok(())
+    }
+
+    pub fn set_magkey_cluster(&mut self, rgb: Rgb, brightness: Option<u8>) -> Result<(), String> {
+        self.state.mag_rgb = rgb;
+        let active_b = if let Some(b) = brightness {
+            let b = b.min(10);
+            self.state.keyboard_brightness = Some(b);
+            b
+        } else {
+            self.state.device_brightness("keyboard")
+        };
+        self.save_state();
+        if self.demo {
+            return Ok(());
+        }
+        let dev = Self::open_hid(KEYBOARD_VID, KEYBOARD_PID, KEYBOARD_INTERFACE, KEYBOARD_USAGE_PAGE)?;
+        let b_inv = kb_b_inv(active_b);
+        Self::send_feature(&dev, make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))?;
+        Self::send_feature(&dev, make_9byte_report([0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]))?;
+        Self::send_feature(&dev, make_9byte_report([0x14, 0x00, 0x00, rgb[0], rgb[1], rgb[2], 0x00]))?;
+        Self::send_feature(&dev, make_9byte_report([0x08, 0x02, 0x41, b_inv, 0x05, 0x00, 0x00]))?;
+        Self::send_feature(&dev, make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))?;
+        Ok(())
+    }
+
+    pub fn set_magkey_individual(&mut self, wasd: [Rgb; 4], brightness: Option<u8>) -> Result<(), String> {
+        self.state.mag_rgb = wasd[0];
+        let active_b = if let Some(b) = brightness {
+            let b = b.min(10);
+            self.state.keyboard_brightness = Some(b);
+            b
+        } else {
+            self.state.device_brightness("keyboard")
+        };
+        self.save_state();
+        if self.demo {
+            return Ok(());
+        }
+        let dev = Self::open_hid(KEYBOARD_VID, KEYBOARD_PID, KEYBOARD_INTERFACE, KEYBOARD_USAGE_PAGE)?;
+        // W=slot 12, A=slot 19, S=slot 25, D=slot 38
+        let slots = [12usize, 19, 25, 38];
+        let mut buf = [0u8; 504];
+        for (idx, &slot) in slots.iter().enumerate() {
+            let rgb = wasd[idx];
+            buf[slot * 4] = 0x00;
+            buf[slot * 4 + 1] = scale_channel(rgb[0], active_b);
+            buf[slot * 4 + 2] = scale_channel(rgb[1], active_b);
+            buf[slot * 4 + 3] = scale_channel(rgb[2], active_b);
+        }
+        Self::stream_matrix(&dev, &buf, true, active_b)
+    }
+
+    // ------------------------------------------------------------------
+    // Unified Operations (All Zones, Brightness, Restore)
+    // ------------------------------------------------------------------
+
+    pub fn set_all(&mut self, rgb: Rgb, brightness: Option<u8>) -> SyncReport {
+        if let Some(b) = brightness {
+            self.state.set_master_brightness(b);
+        }
+        let mut results = HashMap::new();
+        results.insert("magkey".into(), self.set_magkey_cluster(rgb, brightness));
+        results.insert("keyboard".into(), self.set_keyboard_static(rgb, brightness));
+        results.insert("lightbar".into(), self.set_lightbar_uniform(rgb, brightness));
+        results.insert("base_logo".into(), self.set_base_logo(rgb, brightness));
+        results.insert("cover_logo".into(), self.set_cover_logo_uniform(rgb, brightness));
+        SyncReport { results }
+    }
+
+    pub fn apply_brightness(&mut self, val: u8) -> SyncReport {
+        let v = val.min(10);
+        self.state.set_master_brightness(v);
+        self.save_state();
+
+        let lb = self.state.lightbar_zones;
+        let base = self.state.base_logo_rgb;
+        let mag = self.state.mag_rgb;
+        let kb_zones = self.state.kb_zones;
+        let kb_rgb = self.state.kb_rgb;
+        let cover = self.state.cover_logo_zones;
+
+        let mut results = HashMap::new();
+        results.insert("lightbar".into(), self.set_lightbar_7zones(lb, Some(v)));
+        results.insert("base_logo".into(), self.set_base_logo(base, Some(v)));
+        results.insert("magkey".into(), self.set_magkey_cluster(mag, Some(v)));
+        if let Some(z) = kb_zones {
+            results.insert("keyboard".into(), self.set_keyboard_zones(z, Some(v)));
+        } else {
+            results.insert("keyboard".into(), self.set_keyboard_static(kb_rgb, Some(v)));
+        }
+        results.insert("cover_logo".into(), self.set_cover_logo_3zones(cover, Some(v)));
+        SyncReport { results }
+    }
+
+    pub fn restore_saved(&mut self) -> SyncReport {
+        let b = self.state.brightness;
+        self.apply_brightness(b)
+    }
+
+    pub fn check_hid_devices() -> (bool, bool) {
+        if let Ok(api) = HidApi::new() {
+            let mut kb = false;
+            let mut cover = false;
+            for dev in api.device_list() {
+                if dev.vendor_id() == KEYBOARD_VID && dev.product_id() == KEYBOARD_PID {
+                    kb = true;
+                }
+                if dev.vendor_id() == DARFON_VID && dev.product_id() == DARFON_PID {
+                    cover = true;
+                }
+            }
+            (kb, cover)
+        } else {
+            (false, false)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ones_complement_checksum() {
+        assert_eq!(calc_checksum(&[0xB1, 0, 0, 0, 0, 0, 0]), 0x4E);
+        assert_eq!(calc_checksum(&[0x08, 0x02, 0, 0, 0, 0, 0]), 0xF5);
+        assert_eq!(calc_checksum(&[0x08, 0x01, 0x01, 0x05, 100, 0x01, 0x00]), 0x8B);
+    }
+
+    #[test]
+    fn test_ec_sysfs_write_lightbar_and_base_logo() {
+        let dir = std::env::temp_dir().join("predator_rust_test_ec");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("lightbar"), "").unwrap();
+        fs::write(dir.join("base_logo"), "").unwrap();
+        let state_path = dir.join("settings.json");
+
+        let mut ctl = LightingController::with_paths(state_path, dir.clone(), false);
+        ctl.set_lightbar_uniform([0xFF, 0x00, 0x80], Some(7)).unwrap();
+        ctl.set_base_logo([0x00, 0xAE, 0xC7], Some(5)).unwrap();
+
+        let lb = fs::read_to_string(dir.join("lightbar")).unwrap();
+        assert_eq!(
+            lb.trim(),
+            "7 ff0080 ff0080 ff0080 ff0080 ff0080 ff0080 ff0080"
+        );
+        let bl = fs::read_to_string(dir.join("base_logo")).unwrap();
+        assert_eq!(bl.trim(), "5 00aec7");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
