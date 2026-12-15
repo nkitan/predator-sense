@@ -130,6 +130,32 @@ struct Cli {
     speed: u8,
 }
 
+/// Parse a `--fans` value: `auto` → (0, 0), `max` → (100, 100),
+/// `CPU,GPU` percentages, or a single percentage applied to both fans.
+fn parse_fan_spec(input: &str) -> Result<(u8, u8), String> {
+    let lower = input.trim().to_lowercase();
+    if lower == "auto" {
+        Ok((0, 0))
+    } else if lower == "max" {
+        Ok((100, 100))
+    } else if let Some((cs, gs)) = lower.split_once(',') {
+        let c = cs
+            .trim()
+            .parse::<u8>()
+            .map_err(|_| "Invalid CPU fan %".to_string())?;
+        let g = gs
+            .trim()
+            .parse::<u8>()
+            .map_err(|_| "Invalid GPU fan %".to_string())?;
+        Ok((c, g))
+    } else {
+        let v = lower
+            .parse::<u8>()
+            .map_err(|_| "Invalid fan %".to_string())?;
+        Ok((v, v))
+    }
+}
+
 fn parse_on_off(val: &str, flag: &str) -> Result<bool, String> {
     match val.trim().to_lowercase().as_str() {
         "on" | "1" | "true" | "enable" => Ok(true),
@@ -257,27 +283,7 @@ fn run() -> Result<(), String> {
         println!("[+] {msg}");
     }
     if let Some(ref fans) = cli.fans {
-        let lower = fans.trim().to_lowercase();
-        let (c, g) = if lower == "auto" {
-            (0, 0)
-        } else if lower == "max" {
-            (100, 100)
-        } else if let Some((cs, gs)) = lower.split_once(',') {
-            let c = cs
-                .trim()
-                .parse::<u8>()
-                .map_err(|_| "Invalid CPU fan %".to_string())?;
-            let g = gs
-                .trim()
-                .parse::<u8>()
-                .map_err(|_| "Invalid GPU fan %".to_string())?;
-            (c, g)
-        } else {
-            let v = lower
-                .parse::<u8>()
-                .map_err(|_| "Invalid fan %".to_string())?;
-            (v, v)
-        };
+        let (c, g) = parse_fan_spec(fans)?;
         let msg = sense.set_fan_speed(c, g)?;
         println!("[+] {msg}");
     }
@@ -489,5 +495,52 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("[!] Error: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fan_spec_auto_and_max() {
+        assert_eq!(parse_fan_spec("auto").unwrap(), (0, 0));
+        assert_eq!(parse_fan_spec(" AUTO ").unwrap(), (0, 0));
+        assert_eq!(parse_fan_spec("max").unwrap(), (100, 100));
+    }
+
+    #[test]
+    fn fan_spec_cpu_gpu_pair_and_single_value() {
+        assert_eq!(parse_fan_spec("60,70").unwrap(), (60, 70));
+        assert_eq!(parse_fan_spec("60, 70").unwrap(), (60, 70));
+        assert_eq!(parse_fan_spec("55").unwrap(), (55, 55));
+    }
+
+    #[test]
+    fn fan_spec_rejects_garbage() {
+        assert!(parse_fan_spec("bogus").is_err());
+        assert!(parse_fan_spec("60,bogus").is_err());
+        assert!(parse_fan_spec("bogus,70").is_err());
+        assert!(parse_fan_spec("").is_err());
+        assert!(parse_fan_spec("60,70,80").is_err());
+    }
+
+    #[test]
+    fn on_off_accepts_documented_spellings() {
+        for v in ["on", "ON", " 1 ", "true", "enable"] {
+            assert!(parse_on_off(v, "--battery-limit").unwrap(), "{v:?}");
+        }
+        for v in ["off", "OFF", "0", "false", "disable"] {
+            assert!(!parse_on_off(v, "--battery-limit").unwrap(), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn on_off_rejects_unknown_values_with_flag_name() {
+        let err = parse_on_off("bogus", "--battery-limit").unwrap_err();
+        assert!(
+            err.contains("bogus") && err.contains("--battery-limit"),
+            "{err}"
+        );
     }
 }
