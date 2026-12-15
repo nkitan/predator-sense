@@ -33,11 +33,11 @@ fn gradient<const N: usize>(colors: &[Rgb]) -> [Rgb; N] {
     }
     let mut out = [default; N];
     let segs = colors.len() - 1;
-    for i in 0..N {
+    for (i, slot) in out.iter_mut().enumerate() {
         let pos = (i as f32 / (N - 1) as f32) * (segs as f32);
         let idx = (pos as usize).min(segs - 1);
         let factor = pos - idx as f32;
-        out[i] = interpolate(colors[idx], colors[idx + 1], factor);
+        *slot = interpolate(colors[idx], colors[idx + 1], factor);
     }
     out
 }
@@ -60,24 +60,21 @@ pub fn detect_desktop_wallpaper() -> Option<String> {
         if let Ok(out) = Command::new("gsettings")
             .args(["get", "org.gnome.desktop.background", key])
             .output()
-        {
-            if out.status.success() {
+            && out.status.success() {
                 let s = String::from_utf8_lossy(&out.stdout)
                     .trim()
                     .trim_matches(|c| c == '\'' || c == '"')
                     .to_string();
-                if let Some(raw) = s.strip_prefix("file://") {
-                    if Path::new(raw).exists() && !raw.ends_with(".xml") {
+                if let Some(raw) = s.strip_prefix("file://")
+                    && Path::new(raw).exists() && !raw.ends_with(".xml") {
                         return Some(raw.to_string());
                     }
-                }
             }
-        }
     }
 
     // 2. swww (Hyprland / Sway)
-    if let Ok(out) = Command::new("swww").arg("query").output() {
-        if out.status.success() {
+    if let Ok(out) = Command::new("swww").arg("query").output()
+        && out.status.success() {
             let txt = String::from_utf8_lossy(&out.stdout);
             for line in txt.lines() {
                 if let Some(pos) = line.find("image:") {
@@ -88,14 +85,12 @@ pub fn detect_desktop_wallpaper() -> Option<String> {
                 }
             }
         }
-    }
 
     // 3. hyprpaper
     if let Ok(out) = Command::new("hyprctl")
         .args(["hyprpaper", "listloaded"])
         .output()
-    {
-        if out.status.success() {
+        && out.status.success() {
             for line in String::from_utf8_lossy(&out.stdout).lines() {
                 let p = line.trim();
                 if Path::new(p).exists() {
@@ -103,20 +98,16 @@ pub fn detect_desktop_wallpaper() -> Option<String> {
                 }
             }
         }
-    }
 
     // 4. pywal cache
     if let Some(home) = dirs::home_dir() {
         let wal = home.join(".cache/wal/colors.json");
-        if let Ok(txt) = fs::read_to_string(&wal) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
-                if let Some(wp) = v.get("wallpaper").and_then(|w| w.as_str()) {
-                    if Path::new(wp).exists() {
+        if let Ok(txt) = fs::read_to_string(&wal)
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt)
+                && let Some(wp) = v.get("wallpaper").and_then(|w| w.as_str())
+                    && Path::new(wp).exists() {
                         return Some(wp.to_string());
                     }
-                }
-            }
-        }
     }
     None
 }
@@ -126,22 +117,19 @@ fn palette_from_pywal(target: Option<&Path>) -> Option<(String, Vec<Rgb>)> {
     let txt = fs::read_to_string(&wal).ok()?;
     let v: serde_json::Value = serde_json::from_str(&txt).ok()?;
     let cached_wp = v.get("wallpaper").and_then(|w| w.as_str()).unwrap_or("");
-    if let Some(req) = target {
-        if cached_wp.is_empty() || Path::new(cached_wp) != req {
+    if let Some(req) = target
+        && (cached_wp.is_empty() || Path::new(cached_wp) != req) {
             return None;
         }
-    }
     let colors_obj = v.get("colors")?.as_object()?;
     let mut palette = Vec::new();
     for i in 0..16 {
         if let Some(hx) = colors_obj
             .get(&format!("color{}", i))
             .and_then(|c| c.as_str())
-        {
-            if let Ok(rgb) = parse_color(hx) {
+            && let Ok(rgb) = parse_color(hx) {
                 palette.push(rgb);
             }
-        }
     }
     if palette.is_empty() {
         None
@@ -157,22 +145,38 @@ fn palette_from_image(path: &Path) -> Result<Vec<Rgb>, String> {
         .to_rgb8();
 
     // Bucket into 5-bit color bins to extract dominant vivid hues quickly
-    let mut bins: HashMap<(u8, u8, u8), (u64, u64, u64, u64)> = HashMap::new();
+    #[derive(Default)]
+    struct ColorBin {
+        count: u64,
+        r_sum: u64,
+        g_sum: u64,
+        b_sum: u64,
+    }
+    let mut bins: HashMap<(u8, u8, u8), ColorBin> = HashMap::new();
     for px in img.pixels() {
         let [r, g, b] = px.0;
         let key = (r >> 3, g >> 3, b >> 3);
-        let entry = bins.entry(key).or_insert((0, 0, 0, 0));
-        entry.0 += 1;
-        entry.1 += r as u64;
-        entry.2 += g as u64;
-        entry.3 += b as u64;
+        let entry = bins.entry(key).or_default();
+        entry.count += 1;
+        entry.r_sum += r as u64;
+        entry.g_sum += g as u64;
+        entry.b_sum += b as u64;
     }
 
     let mut ranked: Vec<(u64, Rgb)> = bins
         .into_values()
-        .map(|(cnt, rs, gs, bs)| (cnt, [(rs / cnt) as u8, (gs / cnt) as u8, (bs / cnt) as u8]))
+        .map(|bin| {
+            (
+                bin.count,
+                [
+                    (bin.r_sum / bin.count) as u8,
+                    (bin.g_sum / bin.count) as u8,
+                    (bin.b_sum / bin.count) as u8,
+                ],
+            )
+        })
         .collect();
-    ranked.sort_by(|a, b| b.0.cmp(&a.0));
+    ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
 
     let palette: Vec<Rgb> = ranked.into_iter().take(16).map(|(_, c)| c).collect();
     if palette.is_empty() {

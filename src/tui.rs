@@ -148,12 +148,11 @@ impl UiApp {
         while let Ok(evt) = self.worker.rx.try_recv() {
             match evt {
                 WorkerEvent::Telemetry(t) => {
-                    if let Some((c, g)) = t.fan_speed_pct {
-                        if c > 0 || g > 0 {
+                    if let Some((c, g)) = t.fan_speed_pct
+                        && (c > 0 || g > 0) {
                             self.cpu_fan_pct = c;
                             self.gpu_fan_pct = g;
                         }
-                    }
                     self.telemetry = t;
                 }
                 WorkerEvent::LightingState(s) => {
@@ -1009,8 +1008,8 @@ fn run_loop(
             .draw(|f| app.render(f))
             .map_err(|e| format!("Draw error: {}", e))?;
 
-        if event::poll(Duration::from_millis(60)).map_err(|e| format!("Poll error: {}", e))? {
-            if let Event::Key(key) = event::read().map_err(|e| format!("Read error: {}", e))? {
+        if event::poll(Duration::from_millis(60)).map_err(|e| format!("Poll error: {}", e))?
+            && let Event::Key(key) = event::read().map_err(|e| format!("Read error: {}", e))? {
                 if key.kind != KeyEventKind::Press {
                     continue;
                 }
@@ -1104,6 +1103,5 @@ fn run_loop(
                     _ => {}
                 }
             }
-        }
     }
 }

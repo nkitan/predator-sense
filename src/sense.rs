@@ -75,6 +75,16 @@ pub struct Telemetry {
     pub toggles: Vec<(String, Option<bool>)>,
 }
 
+#[derive(Debug, Clone, Default)]
+struct NvidiaGpu {
+    name: Option<String>,
+    temp_c: Option<f32>,
+    util_pct: Option<f32>,
+    vram_used_mb: Option<f32>,
+    vram_total_mb: Option<f32>,
+    power_w: Option<f32>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckStatus {
     Pass,
@@ -394,14 +404,7 @@ impl SenseController {
         (bat_pct, bat_status, ac_online)
     }
 
-    fn read_nvidia() -> (
-        Option<String>,
-        Option<f32>,
-        Option<f32>,
-        Option<f32>,
-        Option<f32>,
-        Option<f32>,
-    ) {
+    fn read_nvidia() -> NvidiaGpu {
         let Ok(out) = Command::new("nvidia-smi")
             .args([
                 "--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw",
@@ -409,27 +412,27 @@ impl SenseController {
             ])
             .output()
         else {
-            return (None, None, None, None, None, None);
+            return NvidiaGpu::default();
         };
         if !out.status.success() {
-            return (None, None, None, None, None, None);
+            return NvidiaGpu::default();
         }
         let s = String::from_utf8_lossy(&out.stdout);
         let Some(line) = s.lines().next() else {
-            return (None, None, None, None, None, None);
+            return NvidiaGpu::default();
         };
         let parts: Vec<&str> = line.split(',').map(|p| p.trim()).collect();
         if parts.len() < 6 {
-            return (None, None, None, None, None, None);
+            return NvidiaGpu::default();
         }
-        (
-            Some(parts[0].to_string()),
-            parts[1].parse::<f32>().ok(),
-            parts[2].parse::<f32>().ok(),
-            parts[3].parse::<f32>().ok(),
-            parts[4].parse::<f32>().ok(),
-            parts[5].parse::<f32>().ok(),
-        )
+        NvidiaGpu {
+            name: Some(parts[0].to_string()),
+            temp_c: parts[1].parse::<f32>().ok(),
+            util_pct: parts[2].parse::<f32>().ok(),
+            vram_used_mb: parts[3].parse::<f32>().ok(),
+            vram_total_mb: parts[4].parse::<f32>().ok(),
+            power_w: parts[5].parse::<f32>().ok(),
+        }
     }
 
     pub fn get_telemetry(&mut self, include_gpu: bool) -> Telemetry {
@@ -501,15 +504,15 @@ impl SenseController {
         };
 
         if include_gpu {
-            let (name, n_temp, util, v_used, v_tot, pwr) = Self::read_nvidia();
-            tel.gpu_name = name;
+            let gpu = Self::read_nvidia();
+            tel.gpu_name = gpu.name;
             if tel.gpu_temp_c.is_none() {
-                tel.gpu_temp_c = n_temp;
+                tel.gpu_temp_c = gpu.temp_c;
             }
-            tel.gpu_util_pct = util;
-            tel.gpu_vram_used_mb = v_used;
-            tel.gpu_vram_total_mb = v_tot;
-            tel.gpu_power_w = pwr;
+            tel.gpu_util_pct = gpu.util_pct;
+            tel.gpu_vram_used_mb = gpu.vram_used_mb;
+            tel.gpu_vram_total_mb = gpu.vram_total_mb;
+            tel.gpu_power_w = gpu.power_w;
         }
         tel
     }

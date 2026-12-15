@@ -96,7 +96,7 @@ fn key_zone_index(key_id: i16) -> usize {
 /// One's complement bitwise NOT checksum (~sum(payload)) & 0xFF
 pub fn calc_checksum(payload: &[u8; 7]) -> u8 {
     let sum: u32 = payload.iter().map(|&b| b as u32).sum();
-    (!(sum as u8)) & 0xFF
+    !(sum as u8)
 }
 
 pub fn make_9byte_report(payload: [u8; 7]) -> [u8; 9] {
@@ -176,11 +176,10 @@ impl LightingController {
         let api = HidApi::new().map_err(|e| format!("HID init failed: {}", e))?;
         let mut matched = Vec::new();
         for dev in api.device_list() {
-            if dev.vendor_id() == vid && dev.product_id() == pid {
-                if dev.interface_number() == iface || dev.usage_page() == usage_page {
+            if dev.vendor_id() == vid && dev.product_id() == pid
+                && (dev.interface_number() == iface || dev.usage_page() == usage_page) {
                     matched.push(dev.path().to_owned());
                 }
-            }
         }
         for path in matched {
             if let Ok(handle) = api.open_path(&path) {

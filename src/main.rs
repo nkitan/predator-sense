@@ -306,8 +306,8 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    if let Some(b) = cli.brightness {
-        if !has_lighting_cmd {
+    if let Some(b) = cli.brightness
+        && !has_lighting_cmd {
             let rep = lighting.apply_brightness(b);
             if rep.all_ok() {
                 println!("[+] Brightness set to {b}/10 across all devices.");
@@ -316,7 +316,6 @@ fn run() -> Result<(), String> {
             }
             return Ok(());
         }
-    }
 
     if let Some(ref wp) = cli.wallpaper {
         let path = if wp.is_empty() { None } else { Some(wp.as_str()) };
