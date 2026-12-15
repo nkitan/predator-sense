@@ -87,6 +87,39 @@ predator-lights --kb-mode wave --speed 5 --brightness 8
 
 ---
 
+## Project Structure
+
+```text
+predator-sense/
+├── src/
+│   ├── main.rs       # CLI entry point (clap) + --doctor diagnostics
+│   ├── tui.rs        # Ratatui full-screen TUI (Arch-Sense Layout C)
+│   ├── worker.rs     # Background worker thread (HID/sysfs/nvidia-smi I/O off the UI loop)
+│   ├── sense.rs      # linuwu_sense / acer-wmi profiles, fans, toggles, hwmon telemetry
+│   ├── lighting.rs   # USB HID lighting (Sunrex keyboard/MagKey, Darfon cover logo) + EC lightbar
+│   ├── wallpaper.rs  # pywal cache / dominant-color wallpaper sync
+│   └── config.rs     # Color parsing, settings persistence
+├── kernel/           # DKMS module `predator_lighting` (rear lightbar + base logo over ACPI/WMI)
+│                     #   predator_lighting.c, Makefile, dkms.conf
+├── scripts/
+│   ├── install-module.sh        # DKMS + udev installer
+│   └── predator-sense.service   # Optional systemd boot-restore unit
+├── docs/             # ARCHITECTURE.md, PREDATOR_SENSE_USB_LIGHTING_SPEC.md
+├── install.sh        # One-step installer (deps, DKMS, udev, binary)
+└── Cargo.toml
+```
+
+## Development
+
+```bash
+cargo build --release
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo run -- --demo      # safe TUI preview on simulated hardware (no writes)
+cargo run -- --doctor    # hardware/kernel/udev diagnostics
+make -C kernel           # kernel module build check
+```
+
 ## Documentation
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Crate layout, hardware interfaces, DKMS packaging, and systemd boot restore.
