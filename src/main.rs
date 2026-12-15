@@ -134,7 +134,10 @@ fn parse_on_off(val: &str, flag: &str) -> Result<bool, String> {
     match val.trim().to_lowercase().as_str() {
         "on" | "1" | "true" | "enable" => Ok(true),
         "off" | "0" | "false" | "disable" => Ok(false),
-        _ => Err(format!("Invalid value '{}' for {} (expected on/off)", val, flag)),
+        _ => Err(format!(
+            "Invalid value '{}' for {} (expected on/off)",
+            val, flag
+        )),
     }
 }
 
@@ -168,17 +171,30 @@ fn print_doctor(sense: &SenseController) {
 fn print_status(sense: &mut SenseController) {
     let tel = sense.get_telemetry(true);
     println!("=== Acer Predator Helios 16 (PH16-72) Status ===");
-    println!("  Thermal Profile: {}", tel.profile.as_deref().unwrap_or("N/A"));
+    println!(
+        "  Thermal Profile: {}",
+        tel.profile.as_deref().unwrap_or("N/A")
+    );
     println!(
         "  CPU / GPU / Sys: {} / {} / {}",
-        tel.cpu_temp_c.map(|t| format!("{t:.1}°C")).unwrap_or_else(|| "N/A".into()),
-        tel.gpu_temp_c.map(|t| format!("{t:.1}°C")).unwrap_or_else(|| "N/A".into()),
-        tel.sys_temp_c.map(|t| format!("{t:.1}°C")).unwrap_or_else(|| "N/A".into()),
+        tel.cpu_temp_c
+            .map(|t| format!("{t:.1}°C"))
+            .unwrap_or_else(|| "N/A".into()),
+        tel.gpu_temp_c
+            .map(|t| format!("{t:.1}°C"))
+            .unwrap_or_else(|| "N/A".into()),
+        tel.sys_temp_c
+            .map(|t| format!("{t:.1}°C"))
+            .unwrap_or_else(|| "N/A".into()),
     );
     println!(
         "  CPU / GPU Fans:  {} / {}",
-        tel.cpu_fan_rpm.map(|r| format!("{r} RPM")).unwrap_or_else(|| "N/A".into()),
-        tel.gpu_fan_rpm.map(|r| format!("{r} RPM")).unwrap_or_else(|| "N/A".into()),
+        tel.cpu_fan_rpm
+            .map(|r| format!("{r} RPM"))
+            .unwrap_or_else(|| "N/A".into()),
+        tel.gpu_fan_rpm
+            .map(|r| format!("{r} RPM"))
+            .unwrap_or_else(|| "N/A".into()),
     );
     if let Some(ref gname) = tel.gpu_name {
         println!(
@@ -247,11 +263,19 @@ fn run() -> Result<(), String> {
         } else if lower == "max" {
             (100, 100)
         } else if let Some((cs, gs)) = lower.split_once(',') {
-            let c = cs.trim().parse::<u8>().map_err(|_| "Invalid CPU fan %".to_string())?;
-            let g = gs.trim().parse::<u8>().map_err(|_| "Invalid GPU fan %".to_string())?;
+            let c = cs
+                .trim()
+                .parse::<u8>()
+                .map_err(|_| "Invalid CPU fan %".to_string())?;
+            let g = gs
+                .trim()
+                .parse::<u8>()
+                .map_err(|_| "Invalid GPU fan %".to_string())?;
             (c, g)
         } else {
-            let v = lower.parse::<u8>().map_err(|_| "Invalid fan %".to_string())?;
+            let v = lower
+                .parse::<u8>()
+                .map_err(|_| "Invalid fan %".to_string())?;
             (v, v)
         };
         let msg = sense.set_fan_speed(c, g)?;
@@ -261,7 +285,11 @@ fn run() -> Result<(), String> {
         (&cli.battery_limit, "battery_limiter", "--battery-limit"),
         (&cli.lcd_overdrive, "lcd_override", "--lcd-overdrive"),
         (&cli.usb_charging, "usb_charging", "--usb-charging"),
-        (&cli.backlight_timeout, "backlight_timeout", "--backlight-timeout"),
+        (
+            &cli.backlight_timeout,
+            "backlight_timeout",
+            "--backlight-timeout",
+        ),
         (&cli.boot_sound, "boot_animation_sound", "--boot-sound"),
     ] {
         if let Some(val) = flag {
@@ -301,43 +329,72 @@ fn run() -> Result<(), String> {
         if rep.all_ok() {
             println!("[+] Restored saved lighting state.");
         } else {
-            eprintln!("[!] Partial restore — failed: {}", rep.failed_names().join(", "));
+            eprintln!(
+                "[!] Partial restore — failed: {}",
+                rep.failed_names().join(", ")
+            );
         }
         return Ok(());
     }
 
     if let Some(b) = cli.brightness
-        && !has_lighting_cmd {
-            let rep = lighting.apply_brightness(b);
-            if rep.all_ok() {
-                println!("[+] Brightness set to {b}/10 across all devices.");
-            } else {
-                eprintln!("[!] Brightness {b}/10 partial — failed: {}", rep.failed_names().join(", "));
-            }
-            return Ok(());
+        && !has_lighting_cmd
+    {
+        let rep = lighting.apply_brightness(b);
+        if rep.all_ok() {
+            println!("[+] Brightness set to {b}/10 across all devices.");
+        } else {
+            eprintln!(
+                "[!] Brightness {b}/10 partial — failed: {}",
+                rep.failed_names().join(", ")
+            );
         }
+        return Ok(());
+    }
 
     if let Some(ref wp) = cli.wallpaper {
-        let path = if wp.is_empty() { None } else { Some(wp.as_str()) };
+        let path = if wp.is_empty() {
+            None
+        } else {
+            Some(wp.as_str())
+        };
         let theme = wallpaper::create_theme_from_wallpaper(path)?;
         let mut failed = Vec::new();
-        if lighting.set_lightbar_7zones(theme.lightbar_zones, cli.brightness).is_err() {
+        if lighting
+            .set_lightbar_7zones(theme.lightbar_zones, cli.brightness)
+            .is_err()
+        {
             failed.push("lightbar");
         }
-        if lighting.set_base_logo(theme.base_logo, cli.brightness).is_err() {
+        if lighting
+            .set_base_logo(theme.base_logo, cli.brightness)
+            .is_err()
+        {
             failed.push("base_logo");
         }
-        if lighting.set_magkey_cluster(theme.primary, cli.brightness).is_err() {
+        if lighting
+            .set_magkey_cluster(theme.primary, cli.brightness)
+            .is_err()
+        {
             failed.push("magkey");
         }
-        if lighting.set_keyboard_zones(theme.keyboard_zones, cli.brightness).is_err() {
+        if lighting
+            .set_keyboard_zones(theme.keyboard_zones, cli.brightness)
+            .is_err()
+        {
             failed.push("keyboard");
         }
-        if lighting.set_cover_logo_3zones(theme.cover_logo_zones, cli.brightness).is_err() {
+        if lighting
+            .set_cover_logo_3zones(theme.cover_logo_zones, cli.brightness)
+            .is_err()
+        {
             failed.push("cover_logo");
         }
         if failed.is_empty() {
-            println!("[+] Synced all lighting zones with wallpaper: {}", theme.wallpaper);
+            println!(
+                "[+] Synced all lighting zones with wallpaper: {}",
+                theme.wallpaper
+            );
         } else {
             eprintln!("[!] Wallpaper synced with failures: {}", failed.join(", "));
         }
@@ -349,7 +406,10 @@ fn run() -> Result<(), String> {
         if rep.all_ok() {
             println!("[+] All lighting zones synced to {c}.");
         } else {
-            eprintln!("[!] Partial sync — failed: {}", rep.failed_names().join(", "));
+            eprintln!(
+                "[!] Partial sync — failed: {}",
+                rep.failed_names().join(", ")
+            );
         }
     }
     if let Some(ref c) = cli.lightbar {
@@ -373,7 +433,11 @@ fn run() -> Result<(), String> {
         println!("[+] Cover Logo set to {c}.");
     }
     if let Some(ref zs) = cli.cover_logo_3zones {
-        let arr = [parse_color(&zs[0])?, parse_color(&zs[1])?, parse_color(&zs[2])?];
+        let arr = [
+            parse_color(&zs[0])?,
+            parse_color(&zs[1])?,
+            parse_color(&zs[2])?,
+        ];
         lighting.set_cover_logo_3zones(arr, cli.brightness)?;
         println!("[+] Cover Logo 3 zones applied.");
     }

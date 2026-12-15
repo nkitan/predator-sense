@@ -7,15 +7,27 @@ use std::process::Command;
 pub const ACER_WMI_BASE: &str = "/sys/devices/platform/acer-wmi";
 
 pub const THERMAL_PROFILES: &[(&str, &str, &str)] = &[
-    ("eco", "low-power", "Eco — Max battery life & minimal fan noise"),
+    (
+        "eco",
+        "low-power",
+        "Eco — Max battery life & minimal fan noise",
+    ),
     ("quiet", "quiet", "Quiet — Whisper-quiet acoustic profile"),
-    ("balanced", "balanced", "Balanced — Everyday performance & thermals"),
+    (
+        "balanced",
+        "balanced",
+        "Balanced — Everyday performance & thermals",
+    ),
     (
         "performance",
         "balanced-performance",
         "Performance — High sustained clocks for gaming",
     ),
-    ("turbo", "performance", "Turbo — Maximum CPU/GPU boost & cooling"),
+    (
+        "turbo",
+        "performance",
+        "Turbo — Maximum CPU/GPU boost & cooling",
+    ),
 ];
 
 pub const SYSTEM_TOGGLES: &[(&str, &str, &str)] = &[
@@ -123,7 +135,12 @@ impl SenseController {
     pub fn with_paths(acer_wmi_base: PathBuf, lighting_base: PathBuf, demo: bool) -> Self {
         let demo_toggles = SYSTEM_TOGGLES
             .iter()
-            .map(|(k, _, _)| (k.to_string(), *k == "battery_limiter" || *k == "lcd_override"))
+            .map(|(k, _, _)| {
+                (
+                    k.to_string(),
+                    *k == "battery_limiter" || *k == "lcd_override",
+                )
+            })
             .collect();
         Self {
             acer_wmi_base,
@@ -226,9 +243,9 @@ impl SenseController {
             self.demo_profile = friendly.to_string();
             return Ok(format!("Profile set to {} (demo)", friendly.to_uppercase()));
         }
-        let path = self
-            .find_profile_file()
-            .ok_or_else(|| "platform-profile sysfs not found (is linuwu_sense loaded?)".to_string())?;
+        let path = self.find_profile_file().ok_or_else(|| {
+            "platform-profile sysfs not found (is linuwu_sense loaded?)".to_string()
+        })?;
         Self::write_sysfs(&path, sysfs)?;
         Ok(format!("Thermal profile → {}", friendly.to_uppercase()))
     }
@@ -438,8 +455,16 @@ impl SenseController {
     pub fn get_telemetry(&mut self, include_gpu: bool) -> Telemetry {
         if self.demo {
             let (cf, gf) = self.demo_fans;
-            let cpu_rpm = if cf == 0 { 2450 } else { 1800 + (cf as u32) * 40 };
-            let gpu_rpm = if gf == 0 { 2410 } else { 1800 + (gf as u32) * 40 };
+            let cpu_rpm = if cf == 0 {
+                2450
+            } else {
+                1800 + (cf as u32) * 40
+            };
+            let gpu_rpm = if gf == 0 {
+                2410
+            } else {
+                1800 + (gf as u32) * 40
+            };
             return Telemetry {
                 profile: Some(self.demo_profile.clone()),
                 cpu_temp_c: Some(58.0),
@@ -578,7 +603,10 @@ impl SenseController {
             checks.push(DoctorCheck {
                 name: "EC Lighting Driver (predator_lighting)".into(),
                 status: CheckStatus::Fail,
-                detail: format!("Not loaded for kernel {} — Rear Lightbar & Base Logo disabled", kver),
+                detail: format!(
+                    "Not loaded for kernel {} — Rear Lightbar & Base Logo disabled",
+                    kver
+                ),
                 fix: Some("sudo bash scripts/install-module.sh".into()),
             });
         }
@@ -591,7 +619,8 @@ impl SenseController {
                 checks.push(DoctorCheck {
                     name: "Linuwu-Sense (acer-wmi)".into(),
                     status: CheckStatus::Pass,
-                    detail: "Loaded & writable (Profiles, Fans, Battery Limiter, LCD Overdrive)".into(),
+                    detail: "Loaded & writable (Profiles, Fans, Battery Limiter, LCD Overdrive)"
+                        .into(),
                     fix: None,
                 });
             } else {
@@ -615,7 +644,11 @@ impl SenseController {
         let (kb_ok, cover_ok) = LightingController::check_hid_devices();
         checks.push(DoctorCheck {
             name: "Sunrex Keyboard HID (05af:666a)".into(),
-            status: if kb_ok { CheckStatus::Pass } else { CheckStatus::Fail },
+            status: if kb_ok {
+                CheckStatus::Pass
+            } else {
+                CheckStatus::Fail
+            },
             detail: if kb_ok {
                 "Detected via hidraw (Per-Key, 4-Zone, MagKey WASD)".into()
             } else {
@@ -630,7 +663,11 @@ impl SenseController {
 
         checks.push(DoctorCheck {
             name: "Darfon Cover Logo HID (0d62:ba51)".into(),
-            status: if cover_ok { CheckStatus::Pass } else { CheckStatus::Fail },
+            status: if cover_ok {
+                CheckStatus::Pass
+            } else {
+                CheckStatus::Fail
+            },
             detail: if cover_ok {
                 "Detected via hidraw (3-Zone Rear Lid Predator Logo)".into()
             } else {
@@ -700,9 +737,15 @@ mod tests {
         let mut ctl = SenseController::with_paths(dir.clone(), dir.join("no-ec"), false);
         assert_eq!(ctl.get_thermal_profile().as_deref(), Some("balanced"));
         ctl.set_thermal_profile("turbo").unwrap();
-        assert_eq!(fs::read_to_string(pp.join("profile")).unwrap().trim(), "performance");
+        assert_eq!(
+            fs::read_to_string(pp.join("profile")).unwrap().trim(),
+            "performance"
+        );
         ctl.set_fan_speed(65, 75).unwrap();
-        assert_eq!(fs::read_to_string(ps.join("fan_speed")).unwrap().trim(), "65,75");
+        assert_eq!(
+            fs::read_to_string(ps.join("fan_speed")).unwrap().trim(),
+            "65,75"
+        );
         ctl.set_toggle("battery_limiter", true).unwrap();
         assert_eq!(ctl.get_toggle("battery_limiter"), Some(true));
 

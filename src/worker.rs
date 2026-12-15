@@ -89,29 +89,47 @@ fn handle_command(
         }
         WorkerCommand::SetProfile(prof) => match sense.set_thermal_profile(&prof) {
             Ok(msg) => {
-                let _ = evt_tx.send(WorkerEvent::Toast { message: msg, is_error: false });
+                let _ = evt_tx.send(WorkerEvent::Toast {
+                    message: msg,
+                    is_error: false,
+                });
                 let _ = evt_tx.send(WorkerEvent::Telemetry(sense.get_telemetry(false)));
             }
             Err(e) => {
-                let _ = evt_tx.send(WorkerEvent::Toast { message: e, is_error: true });
+                let _ = evt_tx.send(WorkerEvent::Toast {
+                    message: e,
+                    is_error: true,
+                });
             }
         },
         WorkerCommand::SetFans(cpu, gpu) => match sense.set_fan_speed(cpu, gpu) {
             Ok(msg) => {
-                let _ = evt_tx.send(WorkerEvent::Toast { message: msg, is_error: false });
+                let _ = evt_tx.send(WorkerEvent::Toast {
+                    message: msg,
+                    is_error: false,
+                });
                 let _ = evt_tx.send(WorkerEvent::Telemetry(sense.get_telemetry(false)));
             }
             Err(e) => {
-                let _ = evt_tx.send(WorkerEvent::Toast { message: e, is_error: true });
+                let _ = evt_tx.send(WorkerEvent::Toast {
+                    message: e,
+                    is_error: true,
+                });
             }
         },
         WorkerCommand::SetToggle(key, enabled) => match sense.set_toggle(&key, enabled) {
             Ok(msg) => {
-                let _ = evt_tx.send(WorkerEvent::Toast { message: msg, is_error: false });
+                let _ = evt_tx.send(WorkerEvent::Toast {
+                    message: msg,
+                    is_error: false,
+                });
                 let _ = evt_tx.send(WorkerEvent::Telemetry(sense.get_telemetry(false)));
             }
             Err(e) => {
-                let _ = evt_tx.send(WorkerEvent::Toast { message: e, is_error: true });
+                let _ = evt_tx.send(WorkerEvent::Toast {
+                    message: e,
+                    is_error: true,
+                });
             }
         },
         WorkerCommand::SetBrightness(val) => {
@@ -168,10 +186,16 @@ fn handle_command(
             let _ = evt_tx.send(WorkerEvent::LightingState(lighting.state.clone()));
             match res {
                 Ok(msg) => {
-                    let _ = evt_tx.send(WorkerEvent::Toast { message: msg, is_error: false });
+                    let _ = evt_tx.send(WorkerEvent::Toast {
+                        message: msg,
+                        is_error: false,
+                    });
                 }
                 Err(e) => {
-                    let _ = evt_tx.send(WorkerEvent::Toast { message: e, is_error: true });
+                    let _ = evt_tx.send(WorkerEvent::Toast {
+                        message: e,
+                        is_error: true,
+                    });
                 }
             }
         }
@@ -186,7 +210,10 @@ fn handle_command(
                     });
                 }
                 Err(e) => {
-                    let _ = evt_tx.send(WorkerEvent::Toast { message: e, is_error: true });
+                    let _ = evt_tx.send(WorkerEvent::Toast {
+                        message: e,
+                        is_error: true,
+                    });
                 }
             }
         }
@@ -201,7 +228,10 @@ fn handle_command(
                     });
                 }
                 Err(e) => {
-                    let _ = evt_tx.send(WorkerEvent::Toast { message: e, is_error: true });
+                    let _ = evt_tx.send(WorkerEvent::Toast {
+                        message: e,
+                        is_error: true,
+                    });
                 }
             }
         }
@@ -216,45 +246,62 @@ fn handle_command(
                     });
                 }
                 Err(e) => {
-                    let _ = evt_tx.send(WorkerEvent::Toast { message: e, is_error: true });
-                }
-            }
-        }
-        WorkerCommand::SyncWallpaper(path) => match wallpaper::create_theme_from_wallpaper(path.as_deref()) {
-            Ok(theme) => {
-                let mut failed = Vec::new();
-                if lighting.set_lightbar_7zones(theme.lightbar_zones, None).is_err() {
-                    failed.push("lightbar");
-                }
-                if lighting.set_base_logo(theme.base_logo, None).is_err() {
-                    failed.push("base_logo");
-                }
-                if lighting.set_magkey_cluster(theme.primary, None).is_err() {
-                    failed.push("magkey");
-                }
-                if lighting.set_keyboard_zones(theme.keyboard_zones, None).is_err() {
-                    failed.push("keyboard");
-                }
-                if lighting.set_cover_logo_3zones(theme.cover_logo_zones, None).is_err() {
-                    failed.push("cover_logo");
-                }
-                let _ = evt_tx.send(WorkerEvent::LightingState(lighting.state.clone()));
-                if failed.is_empty() {
                     let _ = evt_tx.send(WorkerEvent::Toast {
-                        message: format!("Wallpaper synced: {}", theme.wallpaper),
-                        is_error: false,
-                    });
-                } else {
-                    let _ = evt_tx.send(WorkerEvent::Toast {
-                        message: format!("Wallpaper synced (failed: {})", failed.join(", ")),
+                        message: e,
                         is_error: true,
                     });
                 }
             }
-            Err(e) => {
-                let _ = evt_tx.send(WorkerEvent::Toast { message: e, is_error: true });
+        }
+        WorkerCommand::SyncWallpaper(path) => {
+            match wallpaper::create_theme_from_wallpaper(path.as_deref()) {
+                Ok(theme) => {
+                    let mut failed = Vec::new();
+                    if lighting
+                        .set_lightbar_7zones(theme.lightbar_zones, None)
+                        .is_err()
+                    {
+                        failed.push("lightbar");
+                    }
+                    if lighting.set_base_logo(theme.base_logo, None).is_err() {
+                        failed.push("base_logo");
+                    }
+                    if lighting.set_magkey_cluster(theme.primary, None).is_err() {
+                        failed.push("magkey");
+                    }
+                    if lighting
+                        .set_keyboard_zones(theme.keyboard_zones, None)
+                        .is_err()
+                    {
+                        failed.push("keyboard");
+                    }
+                    if lighting
+                        .set_cover_logo_3zones(theme.cover_logo_zones, None)
+                        .is_err()
+                    {
+                        failed.push("cover_logo");
+                    }
+                    let _ = evt_tx.send(WorkerEvent::LightingState(lighting.state.clone()));
+                    if failed.is_empty() {
+                        let _ = evt_tx.send(WorkerEvent::Toast {
+                            message: format!("Wallpaper synced: {}", theme.wallpaper),
+                            is_error: false,
+                        });
+                    } else {
+                        let _ = evt_tx.send(WorkerEvent::Toast {
+                            message: format!("Wallpaper synced (failed: {})", failed.join(", ")),
+                            is_error: true,
+                        });
+                    }
+                }
+                Err(e) => {
+                    let _ = evt_tx.send(WorkerEvent::Toast {
+                        message: e,
+                        is_error: true,
+                    });
+                }
             }
-        },
+        }
         WorkerCommand::Shutdown => {}
     }
 }

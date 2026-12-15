@@ -1,11 +1,11 @@
-use crate::config::{parse_color, rgb_to_hex, AppState, Rgb, SWATCH_PRESETS};
+use crate::config::{AppState, Rgb, SWATCH_PRESETS, parse_color, rgb_to_hex};
 use crate::lighting::{DARFON_MODES, EC_LIGHTBAR_MODES};
-use crate::sense::{CheckStatus, DoctorCheck, Telemetry, SYSTEM_TOGGLES, THERMAL_PROFILES};
-use crate::worker::{spawn_worker, WorkerCommand, WorkerEvent, WorkerHandle};
+use crate::sense::{CheckStatus, DoctorCheck, SYSTEM_TOGGLES, THERMAL_PROFILES, Telemetry};
+use crate::worker::{WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Margin, Rect};
@@ -41,8 +41,23 @@ const LIGHTING_TARGETS: &[(&str, &str)] = &[
 ];
 
 const KB_MODES_UI: &[&str] = &[
-    "static", "breathing", "wave", "zoom", "shifter", "neon", "rainbow", "ripple", "matrix",
-    "meteor", "twinkle", "snake", "fireball", "snow", "heartbeat", "mag_static", "mag_wave",
+    "static",
+    "breathing",
+    "wave",
+    "zoom",
+    "shifter",
+    "neon",
+    "rainbow",
+    "ripple",
+    "matrix",
+    "meteor",
+    "twinkle",
+    "snake",
+    "fireball",
+    "snow",
+    "heartbeat",
+    "mag_static",
+    "mag_wave",
     "mag_neon",
 ];
 
@@ -149,10 +164,11 @@ impl UiApp {
             match evt {
                 WorkerEvent::Telemetry(t) => {
                     if let Some((c, g)) = t.fan_speed_pct
-                        && (c > 0 || g > 0) {
-                            self.cpu_fan_pct = c;
-                            self.gpu_fan_pct = g;
-                        }
+                        && (c > 0 || g > 0)
+                    {
+                        self.cpu_fan_pct = c;
+                        self.gpu_fan_pct = g;
+                    }
                     self.telemetry = t;
                 }
                 WorkerEvent::LightingState(s) => {
@@ -410,7 +426,10 @@ impl UiApp {
             .unwrap_or(("·", MUTED));
 
         let right = Line::from(vec![
-            Span::styled(prof, Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                prof,
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ),
             Span::styled("   ", Style::default()),
             Span::styled(ec_dot.0, Style::default().fg(ec_dot.1)),
             Span::styled(" EC  ", Style::default().fg(MUTED)),
@@ -423,7 +442,10 @@ impl UiApp {
             .border_style(Style::default().fg(HAIRLINE))
             .style(Style::default().bg(BG));
 
-        f.render_widget(Paragraph::new(Line::from(left)).block(rule.clone()), cols[0]);
+        f.render_widget(
+            Paragraph::new(Line::from(left)).block(rule.clone()),
+            cols[0],
+        );
         f.render_widget(
             Paragraph::new(right)
                 .alignment(Alignment::Right)
@@ -449,8 +471,12 @@ impl UiApp {
                 Span::styled("CPU", Style::default().fg(MUTED)),
                 Span::styled("  ", Style::default()),
                 Span::styled(
-                    cpu_t.map(|t| format!("{:.0}°C", t)).unwrap_or_else(|| "—".into()),
-                    Style::default().fg(temp_color(cpu_t)).add_modifier(Modifier::BOLD),
+                    cpu_t
+                        .map(|t| format!("{:.0}°C", t))
+                        .unwrap_or_else(|| "—".into()),
+                    Style::default()
+                        .fg(temp_color(cpu_t))
+                        .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled("  ·  ", Style::default().fg(HAIRLINE)),
                 Span::styled(
@@ -473,10 +499,7 @@ impl UiApp {
                 ),
             ]),
         ];
-        f.render_widget(
-            Paragraph::new(cpu_lines).block(tile_block(true)),
-            cols[0],
-        );
+        f.render_widget(Paragraph::new(cpu_lines).block(tile_block(true)), cols[0]);
 
         // Tile 2: GPU
         let gpu_t = self.telemetry.gpu_temp_c;
@@ -486,7 +509,10 @@ impl UiApp {
             .as_deref()
             .map(|n| n.replace("NVIDIA GeForce ", "").replace(" Laptop GPU", ""))
             .unwrap_or_else(|| "GPU".into());
-        let vram = match (self.telemetry.gpu_vram_used_mb, self.telemetry.gpu_vram_total_mb) {
+        let vram = match (
+            self.telemetry.gpu_vram_used_mb,
+            self.telemetry.gpu_vram_total_mb,
+        ) {
             (Some(u), Some(tot)) => format!("{:.1}/{:.0} GB", u / 1024.0, tot / 1024.0),
             _ => "—".into(),
         };
@@ -500,8 +526,12 @@ impl UiApp {
                 Span::styled(gpu_label, Style::default().fg(MUTED)),
                 Span::styled("  ", Style::default()),
                 Span::styled(
-                    gpu_t.map(|t| format!("{:.0}°C", t)).unwrap_or_else(|| "—".into()),
-                    Style::default().fg(temp_color(gpu_t)).add_modifier(Modifier::BOLD),
+                    gpu_t
+                        .map(|t| format!("{:.0}°C", t))
+                        .unwrap_or_else(|| "—".into()),
+                    Style::default()
+                        .fg(temp_color(gpu_t))
+                        .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled("  ·  ", Style::default().fg(HAIRLINE)),
                 Span::styled(
@@ -520,10 +550,7 @@ impl UiApp {
                 Span::styled(pwr, Style::default().fg(INK_SOFT)),
             ]),
         ];
-        f.render_widget(
-            Paragraph::new(gpu_lines).block(tile_block(true)),
-            cols[1],
-        );
+        f.render_widget(Paragraph::new(gpu_lines).block(tile_block(true)), cols[1]);
 
         // Tile 3: Memory & Battery
         let ram_txt = match (self.telemetry.ram_used_gb, self.telemetry.ram_total_gb) {
@@ -551,7 +578,10 @@ impl UiApp {
             Line::from(vec![
                 Span::styled("Memory", Style::default().fg(MUTED)),
                 Span::styled("  ", Style::default()),
-                Span::styled(ram_txt, Style::default().fg(INK).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    ram_txt,
+                    Style::default().fg(INK).add_modifier(Modifier::BOLD),
+                ),
             ]),
             Line::from(make_thin_bar(self.telemetry.ram_pct, 16, INK_SOFT)),
             Line::from(vec![
@@ -559,10 +589,7 @@ impl UiApp {
                 Span::styled(bat_txt, Style::default().fg(INK_SOFT)),
             ]),
         ];
-        f.render_widget(
-            Paragraph::new(sys_lines).block(tile_block(false)),
-            cols[2],
-        );
+        f.render_widget(Paragraph::new(sys_lines).block(tile_block(false)), cols[2]);
     }
 
     fn render_chassis_strip(&self, f: &mut Frame, area: Rect) {
@@ -704,10 +731,7 @@ impl UiApp {
                 RowKind::KeyboardMode => ListItem::new(Line::from(vec![
                     label_span("Keyboard effect"),
                     Span::styled("‹ ", Style::default().fg(MUTED)),
-                    Span::styled(
-                        title_case(&self.lighting.kb_mode),
-                        Style::default().fg(INK),
-                    ),
+                    Span::styled(title_case(&self.lighting.kb_mode), Style::default().fg(INK)),
                     Span::styled(" ›", Style::default().fg(MUTED)),
                 ])),
                 RowKind::LightbarMode => ListItem::new(Line::from(vec![
@@ -739,7 +763,10 @@ impl UiApp {
                 }
                 RowKind::WallpaperSync => ListItem::new(Line::from(vec![
                     label_span("Wallpaper sync"),
-                    Span::styled("Extract palette from desktop wallpaper", Style::default().fg(INK_SOFT)),
+                    Span::styled(
+                        "Extract palette from desktop wallpaper",
+                        Style::default().fg(INK_SOFT),
+                    ),
                 ])),
                 RowKind::Toggle(key, label) => {
                     let state = self.get_toggle_val(key);
@@ -818,8 +845,14 @@ impl UiApp {
                 CheckStatus::Fail => ("×", HOT),
             };
             lines.push(Line::from(vec![
-                Span::styled(format!("  {}  ", sym), Style::default().fg(col).add_modifier(Modifier::BOLD)),
-                Span::styled(&chk.name, Style::default().fg(INK).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    format!("  {}  ", sym),
+                    Style::default().fg(col).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    &chk.name,
+                    Style::default().fg(INK).add_modifier(Modifier::BOLD),
+                ),
             ]));
             lines.push(Line::from(vec![
                 Span::raw("     "),
@@ -838,16 +871,14 @@ impl UiApp {
             Style::default().fg(MUTED),
         )));
 
-        let modal = Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .block(
-                Block::default()
-                    .title(" Diagnostics ")
-                    .title_style(Style::default().fg(INK).add_modifier(Modifier::BOLD))
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(HAIRLINE))
-                    .style(Style::default().bg(SURFACE)),
-            );
+        let modal = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+            Block::default()
+                .title(" Diagnostics ")
+                .title_style(Style::default().fg(INK).add_modifier(Modifier::BOLD))
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(HAIRLINE))
+                .style(Style::default().bg(SURFACE)),
+        );
         f.render_widget(modal, popup);
     }
 
@@ -1009,99 +1040,100 @@ fn run_loop(
             .map_err(|e| format!("Draw error: {}", e))?;
 
         if event::poll(Duration::from_millis(60)).map_err(|e| format!("Poll error: {}", e))?
-            && let Event::Key(key) = event::read().map_err(|e| format!("Read error: {}", e))? {
-                if key.kind != KeyEventKind::Press {
-                    continue;
-                }
+            && let Event::Key(key) = event::read().map_err(|e| format!("Read error: {}", e))?
+        {
+            if key.kind != KeyEventKind::Press {
+                continue;
+            }
 
-                if let Some(mut buf) = app.hex_modal.take() {
-                    match key.code {
-                        KeyCode::Esc => {}
-                        KeyCode::Enter => match parse_color(&buf) {
-                            Ok(rgb) => {
-                                let target = LIGHTING_TARGETS[app.selected_target_idx].0.to_string();
-                                let _ = app
-                                    .worker
-                                    .tx
-                                    .send(WorkerCommand::SetZoneColor { target, rgb });
-                            }
-                            Err(e) => {
-                                app.toast = e;
-                                app.toast_error = true;
-                            }
-                        },
-                        KeyCode::Backspace => {
-                            buf.pop();
-                            app.hex_modal = Some(buf);
-                        }
-                        KeyCode::Char(c) if buf.len() < 12 => {
-                            buf.push(c);
-                            app.hex_modal = Some(buf);
-                        }
-                        _ => {
-                            app.hex_modal = Some(buf);
-                        }
-                    }
-                    continue;
-                }
-
-                if app.show_doctor {
-                    match key.code {
-                        KeyCode::Esc | KeyCode::Char('d') | KeyCode::Char('q') => {
-                            app.show_doctor = false;
-                        }
-                        KeyCode::Char('r') => {
-                            let _ = app.worker.tx.send(WorkerCommand::RunDoctor);
-                        }
-                        _ => {}
-                    }
-                    continue;
-                }
-
+            if let Some(mut buf) = app.hex_modal.take() {
                 match key.code {
-                    KeyCode::Char('q') => return Ok(()),
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        return Ok(())
+                    KeyCode::Esc => {}
+                    KeyCode::Enter => match parse_color(&buf) {
+                        Ok(rgb) => {
+                            let target = LIGHTING_TARGETS[app.selected_target_idx].0.to_string();
+                            let _ = app
+                                .worker
+                                .tx
+                                .send(WorkerCommand::SetZoneColor { target, rgb });
+                        }
+                        Err(e) => {
+                            app.toast = e;
+                            app.toast_error = true;
+                        }
+                    },
+                    KeyCode::Backspace => {
+                        buf.pop();
+                        app.hex_modal = Some(buf);
                     }
-                    KeyCode::Up | KeyCode::Char('k') => app.move_selection(-1),
-                    KeyCode::Down | KeyCode::Char('j') => app.move_selection(1),
-                    KeyCode::Left | KeyCode::Char('h') => app.adjust(-1),
-                    KeyCode::Right | KeyCode::Char('l') => app.adjust(1),
-                    KeyCode::Enter | KeyCode::Char(' ') => app.activate(),
-                    KeyCode::Char('d') => {
-                        app.show_doctor = true;
-                        let _ = app.worker.tx.send(WorkerCommand::RunDoctor);
+                    KeyCode::Char(c) if buf.len() < 12 => {
+                        buf.push(c);
+                        app.hex_modal = Some(buf);
                     }
-                    KeyCode::Char('w') => {
-                        let _ = app.worker.tx.send(WorkerCommand::SyncWallpaper(None));
+                    _ => {
+                        app.hex_modal = Some(buf);
                     }
-                    KeyCode::Char('t') => {
-                        let _ = app.worker.tx.send(WorkerCommand::SetZoneColor {
-                            target: "all".into(),
-                            rgb: [0x00, 0xAE, 0xC7],
-                        });
-                    }
-                    KeyCode::Char('0') => {
-                        let _ = app.worker.tx.send(WorkerCommand::SetZoneColor {
-                            target: "all".into(),
-                            rgb: [0, 0, 0],
-                        });
+                }
+                continue;
+            }
+
+            if app.show_doctor {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('d') | KeyCode::Char('q') => {
+                        app.show_doctor = false;
                     }
                     KeyCode::Char('r') => {
-                        let _ = app.worker.tx.send(WorkerCommand::RefreshTelemetry);
-                        app.toast = "Telemetry refreshed".into();
-                        app.toast_error = false;
-                    }
-                    KeyCode::Char('+') | KeyCode::Char('=') => {
-                        let next = (app.lighting.brightness + 1).min(10);
-                        let _ = app.worker.tx.send(WorkerCommand::SetBrightness(next));
-                    }
-                    KeyCode::Char('-') => {
-                        let next = app.lighting.brightness.saturating_sub(1);
-                        let _ = app.worker.tx.send(WorkerCommand::SetBrightness(next));
+                        let _ = app.worker.tx.send(WorkerCommand::RunDoctor);
                     }
                     _ => {}
                 }
+                continue;
             }
+
+            match key.code {
+                KeyCode::Char('q') => return Ok(()),
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    return Ok(());
+                }
+                KeyCode::Up | KeyCode::Char('k') => app.move_selection(-1),
+                KeyCode::Down | KeyCode::Char('j') => app.move_selection(1),
+                KeyCode::Left | KeyCode::Char('h') => app.adjust(-1),
+                KeyCode::Right | KeyCode::Char('l') => app.adjust(1),
+                KeyCode::Enter | KeyCode::Char(' ') => app.activate(),
+                KeyCode::Char('d') => {
+                    app.show_doctor = true;
+                    let _ = app.worker.tx.send(WorkerCommand::RunDoctor);
+                }
+                KeyCode::Char('w') => {
+                    let _ = app.worker.tx.send(WorkerCommand::SyncWallpaper(None));
+                }
+                KeyCode::Char('t') => {
+                    let _ = app.worker.tx.send(WorkerCommand::SetZoneColor {
+                        target: "all".into(),
+                        rgb: [0x00, 0xAE, 0xC7],
+                    });
+                }
+                KeyCode::Char('0') => {
+                    let _ = app.worker.tx.send(WorkerCommand::SetZoneColor {
+                        target: "all".into(),
+                        rgb: [0, 0, 0],
+                    });
+                }
+                KeyCode::Char('r') => {
+                    let _ = app.worker.tx.send(WorkerCommand::RefreshTelemetry);
+                    app.toast = "Telemetry refreshed".into();
+                    app.toast_error = false;
+                }
+                KeyCode::Char('+') | KeyCode::Char('=') => {
+                    let next = (app.lighting.brightness + 1).min(10);
+                    let _ = app.worker.tx.send(WorkerCommand::SetBrightness(next));
+                }
+                KeyCode::Char('-') => {
+                    let next = app.lighting.brightness.saturating_sub(1);
+                    let _ = app.worker.tx.send(WorkerCommand::SetBrightness(next));
+                }
+                _ => {}
+            }
+        }
     }
 }

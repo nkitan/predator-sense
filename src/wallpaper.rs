@@ -1,4 +1,4 @@
-use crate::config::{parse_color, Rgb};
+use crate::config::{Rgb, parse_color};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,54 +60,60 @@ pub fn detect_desktop_wallpaper() -> Option<String> {
         if let Ok(out) = Command::new("gsettings")
             .args(["get", "org.gnome.desktop.background", key])
             .output()
-            && out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout)
-                    .trim()
-                    .trim_matches(|c| c == '\'' || c == '"')
-                    .to_string();
-                if let Some(raw) = s.strip_prefix("file://")
-                    && Path::new(raw).exists() && !raw.ends_with(".xml") {
-                        return Some(raw.to_string());
-                    }
+            && out.status.success()
+        {
+            let s = String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .trim_matches(|c| c == '\'' || c == '"')
+                .to_string();
+            if let Some(raw) = s.strip_prefix("file://")
+                && Path::new(raw).exists()
+                && !raw.ends_with(".xml")
+            {
+                return Some(raw.to_string());
             }
+        }
     }
 
     // 2. swww (Hyprland / Sway)
     if let Ok(out) = Command::new("swww").arg("query").output()
-        && out.status.success() {
-            let txt = String::from_utf8_lossy(&out.stdout);
-            for line in txt.lines() {
-                if let Some(pos) = line.find("image:") {
-                    let cand = line[pos + 6..].trim();
-                    if Path::new(cand).exists() {
-                        return Some(cand.to_string());
-                    }
+        && out.status.success()
+    {
+        let txt = String::from_utf8_lossy(&out.stdout);
+        for line in txt.lines() {
+            if let Some(pos) = line.find("image:") {
+                let cand = line[pos + 6..].trim();
+                if Path::new(cand).exists() {
+                    return Some(cand.to_string());
                 }
             }
         }
+    }
 
     // 3. hyprpaper
     if let Ok(out) = Command::new("hyprctl")
         .args(["hyprpaper", "listloaded"])
         .output()
-        && out.status.success() {
-            for line in String::from_utf8_lossy(&out.stdout).lines() {
-                let p = line.trim();
-                if Path::new(p).exists() {
-                    return Some(p.to_string());
-                }
+        && out.status.success()
+    {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let p = line.trim();
+            if Path::new(p).exists() {
+                return Some(p.to_string());
             }
         }
+    }
 
     // 4. pywal cache
     if let Some(home) = dirs::home_dir() {
         let wal = home.join(".cache/wal/colors.json");
         if let Ok(txt) = fs::read_to_string(&wal)
             && let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt)
-                && let Some(wp) = v.get("wallpaper").and_then(|w| w.as_str())
-                    && Path::new(wp).exists() {
-                        return Some(wp.to_string());
-                    }
+            && let Some(wp) = v.get("wallpaper").and_then(|w| w.as_str())
+            && Path::new(wp).exists()
+        {
+            return Some(wp.to_string());
+        }
     }
     None
 }
@@ -118,18 +124,20 @@ fn palette_from_pywal(target: Option<&Path>) -> Option<(String, Vec<Rgb>)> {
     let v: serde_json::Value = serde_json::from_str(&txt).ok()?;
     let cached_wp = v.get("wallpaper").and_then(|w| w.as_str()).unwrap_or("");
     if let Some(req) = target
-        && (cached_wp.is_empty() || Path::new(cached_wp) != req) {
-            return None;
-        }
+        && (cached_wp.is_empty() || Path::new(cached_wp) != req)
+    {
+        return None;
+    }
     let colors_obj = v.get("colors")?.as_object()?;
     let mut palette = Vec::new();
     for i in 0..16 {
         if let Some(hx) = colors_obj
             .get(&format!("color{}", i))
             .and_then(|c| c.as_str())
-            && let Ok(rgb) = parse_color(hx) {
-                palette.push(rgb);
-            }
+            && let Ok(rgb) = parse_color(hx)
+        {
+            palette.push(rgb);
+        }
     }
     if palette.is_empty() {
         None
@@ -200,7 +208,10 @@ pub fn create_theme_from_wallpaper(explicit_path: Option<&str>) -> Result<Wallpa
         }
         (p.display().to_string(), palette_from_image(p)?)
     } else {
-        return Err("Could not detect active desktop wallpaper; specify a path with --wallpaper <PATH>".into());
+        return Err(
+            "Could not detect active desktop wallpaper; specify a path with --wallpaper <PATH>"
+                .into(),
+        );
     };
 
     let mut accents: Vec<Rgb> = if palette.len() >= 7 {
