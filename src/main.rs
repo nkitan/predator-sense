@@ -6,6 +6,7 @@ mod remap_gui;
 mod sense;
 mod shortcuts;
 mod tui;
+mod upgrade;
 mod wallpaper;
 mod worker;
 
@@ -50,6 +51,14 @@ struct Cli {
     /// Path to keymaps.json (defaults to ~/.config/predator-lights/keymaps.json)
     #[arg(long)]
     keymaps: Option<PathBuf>,
+
+    /// Check if a newer version of predator-sense is available on GitHub
+    #[arg(long)]
+    check_update: bool,
+
+    /// Self-upgrade predator-sense from git, rebuild, and reinstall
+    #[arg(long)]
+    upgrade: bool,
 
     /// Launch full-screen Arch-Sense style Ratatui TUI (default when no flags given)
     #[arg(long)]
@@ -287,6 +296,8 @@ fn run() -> Result<(), String> {
     let cli = Cli::parse();
 
     let has_cli_action = cli.doctor
+        || cli.check_update
+        || cli.upgrade
         || cli.gui
         || cli.daemon
         || cli.detect_key
@@ -320,6 +331,14 @@ fn run() -> Result<(), String> {
         || cli.brightness.is_some();
 
     let keymaps_path = cli.keymaps.clone().unwrap_or_else(KeymapConfig::default_path);
+
+    if cli.check_update {
+        return upgrade::check_for_updates();
+    }
+
+    if cli.upgrade {
+        return upgrade::self_upgrade();
+    }
 
     if cli.gui {
         return remap_gui::run_gui(cli.demo, cli.config, keymaps_path);
