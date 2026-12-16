@@ -1,6 +1,6 @@
 [package]
 name = "predator-sense"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 description = "Native Rust PredatorSense & Pulsar RGB Control Center for Acer Predator Helios 16 (PH16-72)"
 license = "MIT"
