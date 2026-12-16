@@ -53,3 +53,8 @@ Module.symvers
 
 # AI assistant session notes
 codex-session-*
+
+# Local Node/pnpm artifacts
+node_modules/
+package.json
+pnpm-lock.yaml
