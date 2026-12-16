@@ -1,0 +1,12 @@
+[Unit]
+Description=PredatorSense Key Remapper Daemon (evdev + uinput)
+After=multi-user.target systemd-udev-settle.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/predator-remap --daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

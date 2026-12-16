@@ -18,6 +18,10 @@ use std::path::PathBuf;
     about = "Native Rust PredatorSense & Pulsar RGB Control Center for Acer Predator Helios 16 (PH16-72)"
 )]
 struct Cli {
+    /// Launch the lightweight CPUI Key Remapper & Shortcut Manager GUI
+    #[arg(long)]
+    remap_gui: bool,
+
     /// Launch full-screen Arch-Sense style Ratatui TUI (default when no flags given)
     #[arg(long)]
     tui: bool,
@@ -254,6 +258,7 @@ fn run() -> Result<(), String> {
     let cli = Cli::parse();
 
     let has_cli_action = cli.doctor
+        || cli.remap_gui
         || cli.status
         || cli.restore
         || cli.save
@@ -279,6 +284,22 @@ fn run() -> Result<(), String> {
         || cli.kb_zones.is_some()
         || cli.kb_mode.is_some()
         || cli.brightness.is_some();
+
+    if cli.remap_gui {
+        let exe = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("predator-remap")))
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| PathBuf::from("predator-remap"));
+        let status = std::process::Command::new(&exe)
+            .arg("--gui")
+            .status()
+            .map_err(|e| format!("Failed launching {}: {}", exe.display(), e))?;
+        if !status.success() {
+            return Err("predator-remap exited with non-zero status".to_string());
+        }
+        return Ok(());
+    }
 
     if cli.tui || cli.demo || !has_cli_action {
         return tui::run_tui(cli.demo, cli.config);

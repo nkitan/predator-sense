@@ -9,10 +9,16 @@ license = "MIT"
 name = "predator-sense"
 path = "src/main.rs"
 
+[[bin]]
+name = "predator-remap"
+path = "src/remap_main.rs"
+
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+cpui = "0.3"
 crossterm = "0.28"
 dirs = "6"
+evdev = "0.13"
 hidapi = { version = "2.6", default-features = false, features = ["linux-native"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 ratatui = "0.29"

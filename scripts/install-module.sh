@@ -64,6 +64,9 @@ ACTION=="add|change", SUBSYSTEM=="platform", KERNEL=="predator-lighting", RUN+="
 
 # Linuwu-Sense / acer-wmi PredatorSense Controls (fans, battery limiter, LCD overdrive, thermal profile)
 ACTION=="add|change", SUBSYSTEM=="platform", KERNEL=="acer-wmi", RUN+="/bin/sh -c 'chmod 0666 /sys/devices/platform/acer-wmi/predator_sense/* /sys/devices/platform/acer-wmi/platform-profile/platform-profile-*/profile 2>/dev/null || true'"
+
+# Key Remapper (uinput virtual keyboard + evdev capture for active desktop user)
+KERNEL=="uinput", SUBSYSTEM=="misc", MODE="0660", GROUP="input", TAG+="uaccess"
 EOF
 sudo udevadm control --reload-rules
 sudo udevadm trigger

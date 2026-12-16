@@ -10,7 +10,12 @@ src/
 ├── lighting.rs    # Sunrex USB HID, Darfon USB HID, and EC sysfs lighting controller
 ├── sense.rs       # Linuwu-Sense (acer-wmi) profiles, fan control, toggles, telemetry, and Doctor checks
 ├── wallpaper.rs   # Desktop wallpaper detection (GNOME/swww/hyprpaper/pywal) & native image quantization
-└── config.rs      # Persistent XDG JSON state (~/.config/predator-lights/settings.json) & color parsing
+├── config.rs      # Persistent XDG JSON state (~/.config/predator-lights/settings.json) & color parsing
+├── remap_main.rs  # `predator-remap` CLI entrypoint (--gui / --daemon / --detect-key / --conflicts)
+├── remap_gui.rs   # Ultra-lightweight CPU-rendered CPUI GUI for key remapping, shortcuts & conflicts
+├── remap_daemon.rs# Pure-Rust evdev + uinput key/chord remapping engine (PredatorSense, Copilot, etc.)
+├── shortcuts.rs   # System keyboard shortcuts hook (GNOME gsettings custom-keybindings & scanner)
+└── keymap.rs      # Persistent keymap/shortcut config (~/.config/predator-lights/keymaps.json) & conflict checker
 
 kernel/
 ├── predator_lighting.c  # Linux ACPI/WMI platform driver for 7-zone Rear Lightbar & Base Logo
@@ -18,8 +23,9 @@ kernel/
 └── dkms.conf            # DKMS definition for automatic rebuilds across kernel upgrades
 
 scripts/
-├── install-module.sh      # DKMS build/install + unified udev rules for HID, EC lighting, and acer-wmi
-└── predator-sense.service # Optional systemd oneshot unit running `predator-sense --restore` on boot
+├── install-module.sh      # DKMS build/install + unified udev rules for HID, EC lighting, acer-wmi, and uinput
+├── predator-sense.service # Optional systemd oneshot unit running `predator-sense --restore` on boot
+└── predator-remap.service # Optional systemd daemon unit running `predator-remap --daemon` on boot
 ```
 
 ## Hardware Interfaces

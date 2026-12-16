@@ -41,16 +41,20 @@ echo "[*] Building native Rust release binary..."
 rm -f "$HOME/.local/bin/predator-lights"
 
 $SUDO cp "$SCRIPT_DIR/target/release/predator-sense" /usr/local/bin/predator-sense
+$SUDO cp "$SCRIPT_DIR/target/release/predator-remap" /usr/local/bin/predator-remap
 $SUDO ln -sf /usr/local/bin/predator-sense /usr/local/bin/predator-lights
-$SUDO chmod +x /usr/local/bin/predator-sense
+$SUDO chmod +x /usr/local/bin/predator-sense /usr/local/bin/predator-remap
 
 if [ -d /etc/systemd/system ]; then
     $SUDO cp "$SCRIPT_DIR/scripts/predator-sense.service" /etc/systemd/system/predator-sense.service
+    $SUDO cp "$SCRIPT_DIR/scripts/predator-remap.service" /etc/systemd/system/predator-remap.service
     $SUDO systemctl daemon-reload 2>/dev/null || true
 fi
 
 echo
 echo "[+] Installation complete!"
 echo "    Launch TUI:     predator-sense"
+echo "    Key Remapper:   predator-remap (or predator-sense --remap-gui)"
 echo "    Diagnostics:    predator-sense --doctor"
 echo "    Boot restore:   sudo systemctl enable --now predator-sense.service"
+echo "    Remap daemon:   sudo systemctl enable --now predator-remap.service"
