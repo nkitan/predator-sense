@@ -56,8 +56,14 @@ pub fn spawn_worker(demo: bool, config_path: Option<PathBuf>) -> WorkerHandle {
         loop {
             match cmd_rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(WorkerCommand::Shutdown) => break,
-                Ok(cmd) => {
-                    handle_command(cmd, &mut sense, &mut lighting, &evt_tx);
+                Ok(first) => {
+                    let (batch, shutdown) = coalesce_commands(first, &cmd_rx);
+                    for cmd in batch {
+                        handle_command(cmd, &mut sense, &mut lighting, &evt_tx);
+                    }
+                    if shutdown {
+                        break;
+                    }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -74,6 +80,43 @@ pub fn spawn_worker(demo: bool, config_path: Option<PathBuf>) -> WorkerHandle {
         tx: cmd_tx,
         rx: evt_rx,
     }
+}
+
+fn coalesce_commands(
+    first: WorkerCommand,
+    rx: &Receiver<WorkerCommand>,
+) -> (Vec<WorkerCommand>, bool) {
+    let mut all = vec![first];
+    while let Ok(c) = rx.try_recv() {
+        all.push(c);
+    }
+
+    let mut shutdown = false;
+    let mut last_brightness: Option<usize> = None;
+    let mut last_speed: Option<usize> = None;
+    let mut last_fans: Option<usize> = None;
+
+    for (i, c) in all.iter().enumerate() {
+        match c {
+            WorkerCommand::Shutdown => shutdown = true,
+            WorkerCommand::SetBrightness(_) => last_brightness = Some(i),
+            WorkerCommand::SetAnimSpeed(_) => last_speed = Some(i),
+            WorkerCommand::SetFans(_, _) => last_fans = Some(i),
+            _ => {}
+        }
+    }
+
+    let mut out = Vec::with_capacity(all.len());
+    for (i, c) in all.into_iter().enumerate() {
+        match c {
+            WorkerCommand::Shutdown => {}
+            WorkerCommand::SetBrightness(_) if last_brightness != Some(i) => {}
+            WorkerCommand::SetAnimSpeed(_) if last_speed != Some(i) => {}
+            WorkerCommand::SetFans(_, _) if last_fans != Some(i) => {}
+            other => out.push(other),
+        }
+    }
+    (out, shutdown)
 }
 
 fn handle_command(

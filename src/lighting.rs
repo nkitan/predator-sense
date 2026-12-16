@@ -488,6 +488,9 @@ impl LightingController {
         if self.demo {
             return Ok(());
         }
+        if active_b == 0 {
+            return self.write_keyboard_mode_hw("off", self.state.anim_speed, 0);
+        }
         let dev = Self::open_hid(
             KEYBOARD_VID,
             KEYBOARD_PID,
@@ -576,11 +579,15 @@ impl LightingController {
 
     fn write_keyboard_mode_hw(&self, mode: &str, speed: u8, active_b: u8) -> Result<(), String> {
         let mode_lower = mode.to_lowercase();
-        let mode_id = KEYBOARD_MODES
-            .iter()
-            .find(|(k, _)| *k == mode_lower)
-            .map(|(_, v)| *v)
-            .ok_or_else(|| format!("Unknown keyboard mode '{}'", mode))?;
+        let mode_id = if active_b == 0 {
+            0x00
+        } else {
+            KEYBOARD_MODES
+                .iter()
+                .find(|(k, _)| *k == mode_lower)
+                .map(|(_, v)| *v)
+                .ok_or_else(|| format!("Unknown keyboard mode '{}'", mode))?
+        };
         if self.demo {
             return Ok(());
         }
@@ -656,6 +663,11 @@ impl LightingController {
             KEYBOARD_USAGE_PAGE,
         )?;
         let b_inv = kb_b_inv(active_b);
+        let (mode_id, r, g, b) = if active_b == 0 {
+            (0x00, 0, 0, 0)
+        } else {
+            (0x41, rgb[0], rgb[1], rgb[2])
+        };
         Self::send_feature(
             &dev,
             make_9byte_report([0xB1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -666,11 +678,11 @@ impl LightingController {
         )?;
         Self::send_feature(
             &dev,
-            make_9byte_report([0x14, 0x00, 0x00, rgb[0], rgb[1], rgb[2], 0x00]),
+            make_9byte_report([0x14, 0x00, 0x00, r, g, b, 0x00]),
         )?;
         Self::send_feature(
             &dev,
-            make_9byte_report([0x08, 0x02, 0x41, b_inv, 0x05, 0x00, 0x00]),
+            make_9byte_report([0x08, 0x02, mode_id, b_inv, 0x05, 0x00, 0x00]),
         )?;
         Self::send_feature(
             &dev,

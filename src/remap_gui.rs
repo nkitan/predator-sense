@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Receiver;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GuiTab {
@@ -64,6 +64,9 @@ pub struct PredatorGuiApp {
     fan_mode: FanMode,
     cpu_fan_pct: u8,
     gpu_fan_pct: u8,
+    brightness_hold_until: Option<Instant>,
+    speed_hold_until: Option<Instant>,
+    fans_hold_until: Option<Instant>,
     keymaps_path: PathBuf,
     config: KeymapConfig,
     system_shortcuts: Vec<SystemShortcut>,
@@ -110,6 +113,9 @@ impl PredatorGuiApp {
             fan_mode: FanMode::Auto,
             cpu_fan_pct: 50,
             gpu_fan_pct: 50,
+            brightness_hold_until: None,
+            speed_hold_until: None,
+            fans_hold_until: None,
             keymaps_path,
             config,
             system_shortcuts,
@@ -136,10 +142,14 @@ impl PredatorGuiApp {
     }
 
     fn drain_worker_events(&mut self) {
+        let now = Instant::now();
         while let Ok(evt) = self.worker.rx.try_recv() {
             match evt {
                 WorkerEvent::Telemetry(t) => {
-                    if let Some((c, g)) = t.fan_speed_pct {
+                    let fans_held = self.fans_hold_until.is_some_and(|until| now < until);
+                    if !fans_held
+                        && let Some((c, g)) = t.fan_speed_pct
+                    {
                         if c == 0 && g == 0 {
                             self.fan_mode = FanMode::Auto;
                         } else if c == 100 && g == 100 {
@@ -155,8 +165,16 @@ impl PredatorGuiApp {
                     self.telemetry = t;
                 }
                 WorkerEvent::LightingState(s) => {
-                    self.brightness = s.brightness;
-                    self.anim_speed = s.anim_speed;
+                    let b_held = self
+                        .brightness_hold_until
+                        .is_some_and(|until| now < until);
+                    let s_held = self.speed_hold_until.is_some_and(|until| now < until);
+                    if !b_held {
+                        self.brightness = s.brightness;
+                    }
+                    if !s_held {
+                        self.anim_speed = s.anim_speed;
+                    }
                     self.lighting = s;
                 }
                 WorkerEvent::Doctor(_) => {}
@@ -601,6 +619,8 @@ impl PredatorGuiApp {
                                 .muted();
                             if ui.slider(&mut self.cpu_fan_pct, 20..=100).changed() {
                                 self.fan_mode = FanMode::Custom;
+                                self.fans_hold_until =
+                                    Some(Instant::now() + Duration::from_millis(1200));
                                 let _ = self
                                     .worker
                                     .tx
@@ -612,6 +632,8 @@ impl PredatorGuiApp {
                                 .muted();
                             if ui.slider(&mut self.gpu_fan_pct, 20..=100).changed() {
                                 self.fan_mode = FanMode::Custom;
+                                self.fans_hold_until =
+                                    Some(Instant::now() + Duration::from_millis(1200));
                                 let _ = self
                                     .worker
                                     .tx
@@ -820,6 +842,8 @@ impl PredatorGuiApp {
                             ui.text(format_args!("Brightness: {}/10", self.brightness))
                                 .muted();
                             if ui.slider(&mut self.brightness, 0..=10).w_fill().changed() {
+                                self.brightness_hold_until =
+                                    Some(Instant::now() + Duration::from_millis(1200));
                                 let _ = self
                                     .worker
                                     .tx
@@ -830,6 +854,8 @@ impl PredatorGuiApp {
                             ui.text(format_args!("Animation Speed: {}/9", self.anim_speed))
                                 .muted();
                             if ui.slider(&mut self.anim_speed, 1..=9).w_fill().changed() {
+                                self.speed_hold_until =
+                                    Some(Instant::now() + Duration::from_millis(1200));
                                 let _ = self
                                     .worker
                                     .tx
