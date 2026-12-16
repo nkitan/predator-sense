@@ -10,7 +10,7 @@ use crate::shortcuts::{
     is_gnome_available, list_system_shortcuts, sync_custom_shortcuts_to_gnome,
 };
 use crate::worker::{WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker};
-use cpui::{App, Color, Options, Style, Ui, Waker};
+use cpui::{App, BaseColor, Color, Options, Rect, Style, Theme, Ui, Waker};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Receiver;
@@ -19,7 +19,9 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GuiTab {
-    Sense,
+    Dashboard,
+    Lighting,
+    Hardware,
     Remaps,
     Shortcuts,
     Conflicts,
@@ -32,6 +34,13 @@ enum TargetKind {
     OpenPredatorSense,
     RunCommand,
     Disabled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FanMode {
+    Auto,
+    Max,
+    Custom,
 }
 
 const LIGHTING_TARGETS: &[(&str, &str)] = &[
@@ -53,6 +62,7 @@ pub struct PredatorGuiApp {
     custom_hex: String,
     brightness: u8,
     anim_speed: u8,
+    fan_mode: FanMode,
     cpu_fan_pct: u8,
     gpu_fan_pct: u8,
     // Remapper state
@@ -102,17 +112,18 @@ impl PredatorGuiApp {
             custom_hex: "#00AEC7".to_string(),
             brightness: 10,
             anim_speed: 5,
+            fan_mode: FanMode::Auto,
             cpu_fan_pct: 50,
             gpu_fan_pct: 50,
             keymaps_path,
             config,
             system_shortcuts,
             conflicts,
-            tab: GuiTab::Sense,
+            tab: GuiTab::Dashboard,
             status_msg: if demo {
                 "Demo mode · simulated PH16-72".to_string()
             } else {
-                "Ready — CPUI native control center".to_string()
+                "Ready".to_string()
             },
             status_is_err: false,
             new_name: String::new(),
@@ -133,11 +144,18 @@ impl PredatorGuiApp {
         while let Ok(evt) = self.worker.rx.try_recv() {
             match evt {
                 WorkerEvent::Telemetry(t) => {
-                    if let Some((c, g)) = t.fan_speed_pct
-                        && (c > 0 || g > 0)
-                    {
-                        self.cpu_fan_pct = c;
-                        self.gpu_fan_pct = g;
+                    if let Some((c, g)) = t.fan_speed_pct {
+                        if c == 0 && g == 0 {
+                            self.fan_mode = FanMode::Auto;
+                        } else if c == 100 && g == 100 {
+                            self.fan_mode = FanMode::Max;
+                            self.cpu_fan_pct = 100;
+                            self.gpu_fan_pct = 100;
+                        } else {
+                            self.fan_mode = FanMode::Custom;
+                            self.cpu_fan_pct = c;
+                            self.gpu_fan_pct = g;
+                        }
                     }
                     self.telemetry = t;
                 }
@@ -374,76 +392,213 @@ impl PredatorGuiApp {
         self.sc_name.clear();
     }
 
-    fn render_sense_tab(&mut self, ui: &mut Ui<'_>) {
-        let border_col = Color::hex(0x404856);
+    fn card_style(ui: &Ui<'_>) -> Style {
+        let t = ui.theme();
+        Style::column()
+            .p(16)
+            .gap(10)
+            .rounded(10)
+            .bg(t.surface)
+            .border(1.0, t.border)
+    }
+
+    fn temp_color(temp: f32) -> Color {
+        if temp >= 82.0 {
+            Color::hex(0xEF4444)
+        } else if temp >= 68.0 {
+            Color::hex(0xF59E0B)
+        } else {
+            Color::hex(0x00AEC7)
+        }
+    }
+
+    fn render_kpi_card(
+        &self,
+        ui: &mut Ui<'_>,
+        label: &str,
+        value: String,
+        sub: String,
+        fraction: f32,
+        bar_color: Color,
+    ) {
+        let card = Self::card_style(ui).w_fill();
+        ui.container(card).children(|ui| {
+            ui.text(label).muted();
+            ui.heading(value);
+            ui.canvas(140, 6).paint(move |p| {
+                let (w, h) = p.size();
+                let bg = p.theme().muted;
+                p.rounded(Rect::new(0.0, 0.0, w, h), 3.0, bg);
+                let fill_w = (w * fraction.clamp(0.0, 1.0)).max(0.0);
+                if fill_w > 0.0 {
+                    p.rounded(Rect::new(0.0, 0.0, fill_w, h), 3.0, bar_color);
+                }
+            });
+            ui.text(sub).muted();
+        });
+    }
+
+    fn render_dashboard_tab(&mut self, ui: &mut Ui<'_>) {
+        let card = Self::card_style(ui);
 
         ui.scroll().h_fill().w_fill().children(|ui| {
-            ui.column().w_fill().gap(12).children(|ui| {
-                // Telemetry Summary Card
-                ui.container(Style::column().p(12).gap(6).rounded(8).border(1.0, border_col))
-                    .children(|ui| {
-                        ui.text("Live System Telemetry").muted();
-                        ui.flow().gap(16).children(|ui| {
-                            let prof = self.telemetry.profile.as_deref().unwrap_or("unknown");
-                            ui.badge(format!("Profile: {}", prof.to_uppercase()));
-                            if let Some(cpu_t) = self.telemetry.cpu_temp_c {
-                                ui.text(format_args!("CPU: {cpu_t:.0}°C"));
-                            }
-                            if let Some(gpu_t) = self.telemetry.gpu_temp_c {
-                                ui.text(format_args!("GPU: {gpu_t:.0}°C"));
-                            }
-                            if let Some(c_rpm) = self.telemetry.cpu_fan_rpm {
-                                ui.text(format_args!("CPU Fan: {c_rpm} RPM"));
-                            }
-                            if let Some(g_rpm) = self.telemetry.gpu_fan_rpm {
-                                ui.text(format_args!("GPU Fan: {g_rpm} RPM"));
-                            }
-                            if let Some(bat) = self.telemetry.battery_pct {
-                                ui.text(format_args!("Battery: {bat}%"));
-                            }
-                        });
+            ui.column().w_fill().gap(16).children(|ui| {
+                // 4-Card Telemetry Grid
+                ui.row().w_fill().gap(12).children(|ui| {
+                    let cpu_t = self.telemetry.cpu_temp_c.unwrap_or(0.0);
+                    let cpu_u = self.telemetry.cpu_usage_pct.unwrap_or(0.0);
+                    self.render_kpi_card(
+                        ui,
+                        "CPU",
+                        self.telemetry
+                            .cpu_temp_c
+                            .map(|t| format!("{t:.0}°C"))
+                            .unwrap_or_else(|| "—".into()),
+                        format!("Load {cpu_u:.0}%"),
+                        cpu_t / 100.0,
+                        Self::temp_color(cpu_t),
+                    );
+
+                    let gpu_t = self.telemetry.gpu_temp_c.unwrap_or(0.0);
+                    let gpu_u = self.telemetry.gpu_util_pct.unwrap_or(0.0);
+                    self.render_kpi_card(
+                        ui,
+                        "GPU",
+                        self.telemetry
+                            .gpu_temp_c
+                            .map(|t| format!("{t:.0}°C"))
+                            .unwrap_or_else(|| "—".into()),
+                        format!("Util {gpu_u:.0}%"),
+                        gpu_t / 100.0,
+                        Self::temp_color(gpu_t),
+                    );
+
+                    let c_rpm = self.telemetry.cpu_fan_rpm.unwrap_or(0);
+                    let g_rpm = self.telemetry.gpu_fan_rpm.unwrap_or(0);
+                    self.render_kpi_card(
+                        ui,
+                        "COOLING",
+                        format!("{c_rpm} RPM"),
+                        format!("GPU {g_rpm} RPM"),
+                        (c_rpm.max(g_rpm) as f32) / 6000.0,
+                        Color::hex(0x00AEC7),
+                    );
+
+                    let bat = self.telemetry.battery_pct.unwrap_or(0);
+                    let bat_st = self
+                        .telemetry
+                        .battery_status
+                        .as_deref()
+                        .unwrap_or("AC")
+                        .to_string();
+                    self.render_kpi_card(
+                        ui,
+                        "BATTERY",
+                        self.telemetry
+                            .battery_pct
+                            .map(|b| format!("{b}%"))
+                            .unwrap_or_else(|| "—".into()),
+                        bat_st,
+                        (bat as f32) / 100.0,
+                        Color::hex(0x22C55E),
+                    );
+                });
+
+                // Thermal Profile Segmented Control
+                ui.container(card).children(|ui| {
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        ui.text("Thermal Profile");
+                        ui.spacer();
+                        let cur = self
+                            .telemetry
+                            .profile
+                            .as_deref()
+                            .unwrap_or("balanced")
+                            .to_uppercase();
+                        ui.badge(cur);
+                    });
+                    let mut selected_prof = self
+                        .telemetry
+                        .profile
+                        .clone()
+                        .unwrap_or_else(|| "balanced".to_string());
+                    let changed = ui.segmented(&mut selected_prof).w_fill().children(|s| {
+                        for &(id, _, _) in THERMAL_PROFILES {
+                            let label = match id {
+                                "eco" => "Eco",
+                                "quiet" => "Quiet",
+                                "balanced" => "Balanced",
+                                "performance" => "Performance",
+                                "turbo" => "Turbo",
+                                _ => id,
+                            };
+                            s.item(id.to_string(), label);
+                        }
+                    });
+                    if changed {
+                        let _ = self
+                            .worker
+                            .tx
+                            .send(WorkerCommand::SetProfile(selected_prof));
+                    }
+                });
+
+                // Fan Control Card
+                ui.container(card).children(|ui| {
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        ui.text("Fan Curve & Speed");
+                        ui.spacer();
+                        let mode_label = match self.fan_mode {
+                            FanMode::Auto => "Auto",
+                            FanMode::Max => "Max 100%",
+                            FanMode::Custom => "Custom",
+                        };
+                        ui.badge(mode_label);
                     });
 
-                // Thermals & Fans
-                ui.container(Style::column().p(12).gap(8).rounded(8).border(1.0, border_col))
-                    .children(|ui| {
-                        ui.text("Thermal Profile & Fan Control");
-                        ui.flow().gap(6).children(|ui| {
-                            let cur = self.telemetry.profile.as_deref().unwrap_or("balanced");
-                            for &(id, _, _) in THERMAL_PROFILES {
-                                let btn = ui.button(id.to_uppercase());
-                                let clicked = if cur == id {
-                                    btn.primary().clicked()
-                                } else {
-                                    btn.clicked()
-                                };
-                                if clicked {
-                                    let _ = self
-                                        .worker
-                                        .tx
-                                        .send(WorkerCommand::SetProfile(id.to_string()));
-                                }
-                            }
-                        });
-                        ui.row().w_fill().gap(8).children(|ui| {
-                            if ui.button("Fans: Auto").clicked() {
+                    let mut fm = self.fan_mode;
+                    let f_changed = ui.segmented(&mut fm).children(|s| {
+                        s.item(FanMode::Auto, "Auto");
+                        s.item(FanMode::Max, "Max (100%)");
+                        s.item(FanMode::Custom, "Custom");
+                    });
+                    if f_changed {
+                        self.fan_mode = fm;
+                        match fm {
+                            FanMode::Auto => {
                                 let _ = self.worker.tx.send(WorkerCommand::SetFans(0, 0));
                             }
-                            if ui.button("Fans: Max (100%)").clicked() {
+                            FanMode::Max => {
+                                self.cpu_fan_pct = 100;
+                                self.gpu_fan_pct = 100;
                                 let _ = self.worker.tx.send(WorkerCommand::SetFans(100, 100));
                             }
-                            ui.text(format_args!(
-                                "Custom: CPU {}% / GPU {}%",
-                                self.cpu_fan_pct, self.gpu_fan_pct
-                            ))
-                            .muted();
-                            if ui.slider(&mut self.cpu_fan_pct, 20..=100).changed() {
+                            FanMode::Custom => {
                                 let _ = self
                                     .worker
                                     .tx
                                     .send(WorkerCommand::SetFans(self.cpu_fan_pct, self.gpu_fan_pct));
                             }
+                        }
+                    }
+
+                    ui.row().w_fill().gap(16).children(|ui| {
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            ui.text(format_args!("CPU Fan: {}%", self.cpu_fan_pct))
+                                .muted();
+                            if ui.slider(&mut self.cpu_fan_pct, 20..=100).changed() {
+                                self.fan_mode = FanMode::Custom;
+                                let _ = self
+                                    .worker
+                                    .tx
+                                    .send(WorkerCommand::SetFans(self.cpu_fan_pct, self.gpu_fan_pct));
+                            }
+                        });
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            ui.text(format_args!("GPU Fan: {}%", self.gpu_fan_pct))
+                                .muted();
                             if ui.slider(&mut self.gpu_fan_pct, 20..=100).changed() {
+                                self.fan_mode = FanMode::Custom;
                                 let _ = self
                                     .worker
                                     .tx
@@ -451,20 +606,33 @@ impl PredatorGuiApp {
                             }
                         });
                     });
+                });
+            });
+        });
+    }
 
-                // Pulsar RGB Lighting
-                ui.container(Style::column().p(12).gap(8).rounded(8).border(1.0, border_col))
-                    .children(|ui| {
-                        ui.text("Pulsar RGB Lighting");
-                        ui.row().w_fill().gap(10).children(|ui| {
-                            ui.text(format_args!("Brightness {}/10", self.brightness));
+    fn render_lighting_tab(&mut self, ui: &mut Ui<'_>) {
+        let card = Self::card_style(ui);
+
+        ui.scroll().h_fill().w_fill().children(|ui| {
+            ui.column().w_fill().gap(16).children(|ui| {
+                // Brightness & Speed Card
+                ui.container(card).children(|ui| {
+                    ui.text("Global Intensity & Animation Speed");
+                    ui.row().w_fill().gap(16).children(|ui| {
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            ui.text(format_args!("Brightness: {}/10", self.brightness))
+                                .muted();
                             if ui.slider(&mut self.brightness, 0..=10).changed() {
                                 let _ = self
                                     .worker
                                     .tx
                                     .send(WorkerCommand::SetBrightness(self.brightness));
                             }
-                            ui.text(format_args!("Speed {}/9", self.anim_speed));
+                        });
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            ui.text(format_args!("Effect Speed: {}/9", self.anim_speed))
+                                .muted();
                             if ui.slider(&mut self.anim_speed, 1..=9).changed() {
                                 let _ = self
                                     .worker
@@ -472,79 +640,112 @@ impl PredatorGuiApp {
                                     .send(WorkerCommand::SetAnimSpeed(self.anim_speed));
                             }
                         });
+                    });
+                });
 
-                        ui.row().w_fill().gap(8).children(|ui| {
-                            let targets: Vec<(String, &str)> = LIGHTING_TARGETS
-                                .iter()
-                                .map(|&(k, l)| (k.to_string(), l))
-                                .collect();
-                            ui.select(&mut self.selected_target, &targets);
-                            ui.text_input(&mut self.custom_hex)
-                                .placeholder("#RRGGBB");
-                            if ui.button("Apply Hex").primary().clicked() {
-                                match parse_color(&self.custom_hex) {
-                                    Ok(rgb) => {
-                                        let _ = self.worker.tx.send(WorkerCommand::SetZoneColor {
-                                            target: self.selected_target.clone(),
-                                            rgb,
-                                        });
-                                    }
-                                    Err(e) => {
-                                        self.status_msg = e;
-                                        self.status_is_err = true;
-                                    }
-                                }
-                            }
-                            if ui.button("Sync Wallpaper").clicked() {
-                                let _ = self.worker.tx.send(WorkerCommand::SyncWallpaper(None));
-                            }
+                // Color & Zone Studio
+                ui.container(card).children(|ui| {
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        ui.text("Zone Color Studio");
+                        ui.spacer();
+                        if ui.button("Sync Wallpaper").clicked() {
+                            let _ = self.worker.tx.send(WorkerCommand::SyncWallpaper(None));
+                        }
+                    });
+
+                    ui.row().w_fill().gap(10).children(|ui| {
+                        let targets: Vec<(String, &str)> = LIGHTING_TARGETS
+                            .iter()
+                            .map(|&(k, l)| (k.to_string(), l))
+                            .collect();
+                        ui.select(&mut self.selected_target, &targets);
+
+                        // Live color preview chip
+                        let preview_rgb = parse_color(&self.custom_hex).unwrap_or([0, 174, 199]);
+                        let preview_hex = ((preview_rgb[0] as u32) << 16)
+                            | ((preview_rgb[1] as u32) << 8)
+                            | (preview_rgb[2] as u32);
+                        ui.canvas(28, 28).paint(move |p| {
+                            let (w, h) = p.size();
+                            p.rounded(
+                                Rect::new(0.0, 0.0, w, h),
+                                6.0,
+                                Color::hex(preview_hex),
+                            );
                         });
 
-                        ui.flow().gap(6).children(|ui| {
-                            for &(name, rgb) in SWATCH_PRESETS {
-                                if ui.button(name).clicked() {
-                                    self.custom_hex = rgb_to_hex(rgb);
+                        ui.text_input(&mut self.custom_hex)
+                            .placeholder("#RRGGBB");
+                        if ui.button("Apply Color").primary().clicked() {
+                            match parse_color(&self.custom_hex) {
+                                Ok(rgb) => {
                                     let _ = self.worker.tx.send(WorkerCommand::SetZoneColor {
                                         target: self.selected_target.clone(),
                                         rgb,
                                     });
                                 }
+                                Err(e) => {
+                                    self.status_msg = e;
+                                    self.status_is_err = true;
+                                }
                             }
-                        });
+                        }
+                    });
 
-                        ui.row().w_fill().gap(8).children(|ui| {
+                    ui.flow().gap(8).children(|ui| {
+                        for &(name, rgb) in SWATCH_PRESETS {
+                            if ui.button(name).clicked() {
+                                self.custom_hex = rgb_to_hex(rgb);
+                                let _ = self.worker.tx.send(WorkerCommand::SetZoneColor {
+                                    target: self.selected_target.clone(),
+                                    rgb,
+                                });
+                            }
+                        }
+                    });
+                });
+
+                // Hardware Animation Modes
+                ui.container(card).children(|ui| {
+                    ui.text("Device Lighting Modes");
+                    ui.row().w_fill().gap(12).children(|ui| {
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            ui.text("Keyboard").muted();
                             let kb_opts: Vec<(String, &str)> = KEYBOARD_MODES
                                 .iter()
                                 .map(|&(m, _)| (m.to_string(), m))
                                 .collect();
                             let mut kb_m = self.lighting.kb_mode.clone();
-                            ui.text("KB Mode:").muted();
                             if ui.select(&mut kb_m, &kb_opts).changed() {
                                 let _ = self.worker.tx.send(WorkerCommand::SetKeyboardMode {
                                     mode: kb_m,
                                     speed: self.anim_speed,
                                 });
                             }
+                        });
 
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            ui.text("Rear Lightbar").muted();
                             let lb_opts: Vec<(String, &str)> = EC_LIGHTBAR_MODES
                                 .iter()
                                 .map(|&(m, _)| (m.to_string(), m))
                                 .collect();
                             let mut lb_m = self.lighting.lightbar_mode.clone();
-                            ui.text("Lightbar:").muted();
                             if ui.select(&mut lb_m, &lb_opts).changed() {
                                 let _ = self.worker.tx.send(WorkerCommand::SetLightbarMode {
                                     mode: lb_m,
                                     speed: self.anim_speed,
                                 });
                             }
+                        });
 
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            ui.text("Cover Logo").muted();
                             let cl_opts: Vec<(String, &str)> = DARFON_MODES
                                 .iter()
                                 .map(|&(m, _)| (m.to_string(), m))
                                 .collect();
                             let mut cl_m = self.lighting.cover_logo_mode.clone();
-                            ui.text("Cover:").muted();
                             if ui.select(&mut cl_m, &cl_opts).changed() {
                                 let _ = self.worker.tx.send(WorkerCommand::SetCoverLogoMode {
                                     mode: cl_m,
@@ -553,13 +754,24 @@ impl PredatorGuiApp {
                             }
                         });
                     });
+                });
+            });
+        });
+    }
 
-                // Hardware Toggles
-                ui.container(Style::column().p(12).gap(8).rounded(8).border(1.0, border_col))
-                    .children(|ui| {
-                        ui.text("Hardware Toggles");
-                        ui.flow().gap(14).children(|ui| {
-                            for &(key, label, _) in SYSTEM_TOGGLES {
+    fn render_hardware_tab(&mut self, ui: &mut Ui<'_>) {
+        let card = Self::card_style(ui);
+        ui.scroll().h_fill().w_fill().children(|ui| {
+            ui.column().w_fill().gap(10).children(|ui| {
+                for &(key, label, desc) in SYSTEM_TOGGLES {
+                    ui.key(key, |ui| {
+                        ui.container(card).children(|ui| {
+                            ui.row().w_fill().gap(12).children(|ui| {
+                                ui.column().w_fill().gap(2).children(|ui| {
+                                    ui.text(label);
+                                    ui.text(desc).muted();
+                                });
+                                ui.spacer();
                                 let mut cur = self
                                     .telemetry
                                     .toggles
@@ -567,25 +779,26 @@ impl PredatorGuiApp {
                                     .find(|(k, _)| k == key)
                                     .and_then(|(_, v)| *v)
                                     .unwrap_or(false);
-                                if ui.switch(&mut cur, label).changed() {
+                                if ui.switch(&mut cur, "").changed() {
                                     let _ = self
                                         .worker
                                         .tx
                                         .send(WorkerCommand::SetToggle(key.to_string(), cur));
                                 }
-                            }
+                            });
                         });
                     });
+                }
             });
         });
     }
 
     fn render_remaps_tab(&mut self, ui: &mut Ui<'_>) {
         let waker = ui.waker();
-        let border_col = Color::hex(0x404856);
+        let card = Self::card_style(ui);
 
         ui.flow().gap(8).children(|ui| {
-            ui.text("Quick Presets:").muted();
+            ui.text("Presets:").muted();
             if ui.button("PredatorSense → Open CPUI").clicked() {
                 self.add_preset_predator_sense();
             }
@@ -597,62 +810,56 @@ impl PredatorGuiApp {
             }
         });
 
-        ui.container(Style::column().p(12).gap(8).rounded(8).border(1.0, border_col))
-            .children(|ui| {
-                ui.text("Add Key / Chord Remap");
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.text_input(&mut self.new_name)
-                        .placeholder("Rule name (optional)");
-                    ui.text_input(&mut self.new_source)
-                        .placeholder("Source (e.g. KEY_PROG1, Super+Shift+F23)");
-                    let cap_label = if self.capture_rx.is_some() {
-                        "Listening..."
-                    } else {
-                        "Capture Key"
-                    };
-                    if ui.button(cap_label).clicked() && self.capture_rx.is_none() {
-                        self.start_key_capture(waker);
-                    }
-                });
-                ui.row().w_fill().gap(8).children(|ui| {
-                    let kinds = [
-                        (TargetKind::OpenPredatorSense, "Open PredatorSense (CPUI)"),
-                        (TargetKind::KeyCombo, "Remap to Key / Chord"),
-                        (TargetKind::RunCommand, "Run Command"),
-                        (TargetKind::Disabled, "Disable Key"),
-                    ];
-                    ui.select(&mut self.new_target_kind, &kinds);
-                    if matches!(
-                        self.new_target_kind,
-                        TargetKind::KeyCombo | TargetKind::RunCommand
-                    ) {
-                        let ph = if self.new_target_kind == TargetKind::KeyCombo {
-                            "Target (e.g. Escape, Ctrl+Space)"
-                        } else {
-                            "Shell command (e.g. ghostty)"
-                        };
-                        ui.text_input(&mut self.new_target_val).placeholder(ph);
-                    }
-                    if ui.button("Add Remap").primary().clicked() {
-                        self.add_custom_remap();
-                    }
-                });
+        ui.container(card).children(|ui| {
+            ui.text("Create Key / Chord Remap");
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.text_input(&mut self.new_name)
+                    .placeholder("Rule name (optional)");
+                ui.text_input(&mut self.new_source)
+                    .placeholder("Source (e.g. KEY_PROG1, Super+Shift+F23)");
+                let cap_label = if self.capture_rx.is_some() {
+                    "Listening..."
+                } else {
+                    "Capture Key"
+                };
+                if ui.button(cap_label).clicked() && self.capture_rx.is_none() {
+                    self.start_key_capture(waker);
+                }
             });
+            ui.row().w_fill().gap(8).children(|ui| {
+                let kinds = [
+                    (TargetKind::OpenPredatorSense, "Open PredatorSense (CPUI)"),
+                    (TargetKind::KeyCombo, "Remap to Key / Chord"),
+                    (TargetKind::RunCommand, "Run Command"),
+                    (TargetKind::Disabled, "Disable Key"),
+                ];
+                ui.select(&mut self.new_target_kind, &kinds);
+                if matches!(
+                    self.new_target_kind,
+                    TargetKind::KeyCombo | TargetKind::RunCommand
+                ) {
+                    let ph = if self.new_target_kind == TargetKind::KeyCombo {
+                        "Target (e.g. Escape, Ctrl+Space)"
+                    } else {
+                        "Shell command (e.g. ghostty)"
+                    };
+                    ui.text_input(&mut self.new_target_val).placeholder(ph);
+                }
+                if ui.button("Add Remap").primary().clicked() {
+                    self.add_custom_remap();
+                }
+            });
+        });
 
         let mut toggle_idx: Option<usize> = None;
         let mut delete_idx: Option<usize> = None;
 
         ui.scroll().h_fill().w_fill().children(|ui| {
-            ui.column().w_fill().gap(6).children(|ui| {
+            ui.column().w_fill().gap(8).children(|ui| {
                 for (idx, rule) in self.config.remaps.iter().enumerate() {
                     ui.key(rule.id.as_str(), |ui| {
-                        ui.row()
-                            .w_fill()
-                            .p(10)
-                            .gap(10)
-                            .rounded(6)
-                            .border(1.0, border_col)
-                            .children(|ui| {
+                        ui.container(card).children(|ui| {
+                            ui.row().w_fill().gap(10).children(|ui| {
                                 let mut en = rule.enabled;
                                 if ui.switch(&mut en, "").changed() {
                                     toggle_idx = Some(idx);
@@ -666,6 +873,7 @@ impl PredatorGuiApp {
                                     delete_idx = Some(idx);
                                 }
                             });
+                        });
                     });
                 }
             });
@@ -684,42 +892,36 @@ impl PredatorGuiApp {
     }
 
     fn render_shortcuts_tab(&mut self, ui: &mut Ui<'_>) {
-        let border_col = Color::hex(0x404856);
-        ui.container(Style::column().p(12).gap(8).rounded(8).border(1.0, border_col))
-            .children(|ui| {
-                ui.row().gap(8).children(|ui| {
-                    ui.text("Add System Keyboard Shortcut");
-                    if self.gnome_available {
-                        ui.badge("Hooks into GNOME Settings").success();
-                    } else {
-                        ui.badge("Local keymaps.json").warning();
-                    }
-                });
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.text_input(&mut self.sc_name)
-                        .placeholder("Name (e.g. Open PredatorSense)");
-                    ui.text_input(&mut self.sc_binding)
-                        .placeholder("Binding (e.g. <Super><Shift>p or Ctrl+Alt+P)");
-                    ui.text_input(&mut self.sc_command)
-                        .placeholder("Command (e.g. predator-sense --gui)");
-                    if ui.button("Add & Hook").primary().clicked() {
-                        self.add_and_hook_shortcut();
-                    }
-                });
+        let card = Self::card_style(ui);
+        ui.container(card).children(|ui| {
+            ui.row().gap(8).children(|ui| {
+                ui.text("Hook System Keyboard Shortcut");
+                if self.gnome_available {
+                    ui.badge("GNOME Settings").success();
+                } else {
+                    ui.badge("Local keymaps.json").warning();
+                }
             });
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.text_input(&mut self.sc_name)
+                    .placeholder("Name (e.g. Open PredatorSense)");
+                ui.text_input(&mut self.sc_binding)
+                    .placeholder("Binding (e.g. <Super><Shift>p)");
+                ui.text_input(&mut self.sc_command)
+                    .placeholder("Command (e.g. predator-sense --gui)");
+                if ui.button("Add & Hook").primary().clicked() {
+                    self.add_and_hook_shortcut();
+                }
+            });
+        });
 
         let mut delete_sc: Option<usize> = None;
         if !self.config.custom_shortcuts.is_empty() {
-            ui.text("Managed Custom Shortcuts");
+            ui.text("Managed Custom Shortcuts").muted();
             for (idx, cs) in self.config.custom_shortcuts.iter().enumerate() {
                 ui.key(cs.id.as_str(), |ui| {
-                    ui.row()
-                        .w_fill()
-                        .p(8)
-                        .gap(10)
-                        .rounded(6)
-                        .border(1.0, border_col)
-                        .children(|ui| {
+                    ui.container(card).children(|ui| {
+                        ui.row().w_fill().gap(10).children(|ui| {
                             ui.kbd(&cs.binding);
                             ui.text(&cs.name);
                             ui.text(&cs.command).muted();
@@ -728,6 +930,7 @@ impl PredatorGuiApp {
                                 delete_sc = Some(idx);
                             }
                         });
+                    });
                 });
             }
         }
@@ -744,9 +947,10 @@ impl PredatorGuiApp {
 
         ui.row().w_fill().gap(8).children(|ui| {
             ui.text(format_args!(
-                "System Keyboard Shortcuts ({})",
+                "System Shortcuts ({})",
                 self.system_shortcuts.len()
-            ));
+            ))
+            .muted();
             ui.text_input(&mut self.sc_filter)
                 .placeholder("Filter shortcuts...");
             if ui.button("Refresh").clicked() {
@@ -816,71 +1020,70 @@ impl PredatorGuiApp {
     }
 
     fn render_service_tab(&mut self, ui: &mut Ui<'_>) {
-        let border_col = Color::hex(0x404856);
-        ui.container(Style::column().p(12).gap(10).rounded(8).border(1.0, border_col))
-            .children(|ui| {
-                ui.text("Background Remapper Service (evdev + uinput)");
-                ui.text("Closing this CPUI window frees all UI memory while keeping the background service running.")
+        let card = Self::card_style(ui);
+        ui.container(card).children(|ui| {
+            ui.text("Background Remapper Service (evdev + uinput)");
+            ui.text("Closing this CPUI window frees all UI memory while keeping the background service running.")
+                .muted();
+            ui.row().gap(8).children(|ui| {
+                if self.daemon_running {
+                    ui.badge("Service Running").success();
+                } else {
+                    ui.badge("Service Stopped").warning();
+                }
+                ui.text(format_args!("Keymaps: {}", self.keymaps_path.display()))
                     .muted();
-                ui.row().gap(8).children(|ui| {
-                    if self.daemon_running {
-                        ui.badge("Service Running").success();
-                    } else {
-                        ui.badge("Service Stopped").warning();
-                    }
-                    ui.text(format_args!("Keymaps: {}", self.keymaps_path.display()))
-                        .muted();
-                });
+            });
 
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.text("PredatorSense Key Action:");
-                    ui.text_input(&mut self.config.predator_sense_command)
-                        .placeholder("predator-sense --gui");
-                    if ui.button("Save Command").clicked() {
-                        self.save_keymaps();
-                        self.status_msg = "Saved PredatorSense launch command.".to_string();
-                        self.status_is_err = false;
-                    }
-                });
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.text("PredatorSense Key Action:");
+                ui.text_input(&mut self.config.predator_sense_command)
+                    .placeholder("predator-sense --gui");
+                if ui.button("Save Command").clicked() {
+                    self.save_keymaps();
+                    self.status_msg = "Saved PredatorSense launch command.".to_string();
+                    self.status_is_err = false;
+                }
+            });
 
-                ui.row().gap(8).children(|ui| {
-                    if ui.button("Start Detached Service").primary().clicked() {
-                        let exe = std::env::current_exe()
-                            .unwrap_or_else(|_| PathBuf::from("predator-sense"));
-                        match Command::new(exe)
-                            .arg("--daemon")
-                            .arg("--keymaps")
-                            .arg(&self.keymaps_path)
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .spawn()
-                        {
-                            Ok(_) => {
-                                self.daemon_running = true;
-                                self.status_msg =
-                                    "Started detached predator-sense --daemon service.".to_string();
-                                self.status_is_err = false;
-                            }
-                            Err(e) => {
-                                self.status_msg = format!("Failed starting service: {e}");
-                                self.status_is_err = true;
-                            }
+            ui.row().gap(8).children(|ui| {
+                if ui.button("Start Detached Service").primary().clicked() {
+                    let exe = std::env::current_exe()
+                        .unwrap_or_else(|_| PathBuf::from("predator-sense"));
+                    match Command::new(exe)
+                        .arg("--daemon")
+                        .arg("--keymaps")
+                        .arg(&self.keymaps_path)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                    {
+                        Ok(_) => {
+                            self.daemon_running = true;
+                            self.status_msg =
+                                "Started detached predator-sense --daemon service.".to_string();
+                            self.status_is_err = false;
+                        }
+                        Err(e) => {
+                            self.status_msg = format!("Failed starting service: {e}");
+                            self.status_is_err = true;
                         }
                     }
-                    if ui.button("Stop Service").danger().clicked() {
-                        let _ = Command::new("pkill")
-                            .args(["-f", "predator-sense.*--daemon"])
-                            .status();
-                        self.daemon_running = is_daemon_running();
-                        self.status_msg = "Stopped predator-sense --daemon service.".to_string();
-                        self.status_is_err = false;
-                    }
-                    if ui.button("Refresh Status").clicked() {
-                        self.daemon_running = is_daemon_running();
-                    }
-                });
+                }
+                if ui.button("Stop Service").danger().clicked() {
+                    let _ = Command::new("pkill")
+                        .args(["-f", "predator-sense.*--daemon"])
+                        .status();
+                    self.daemon_running = is_daemon_running();
+                    self.status_msg = "Stopped predator-sense --daemon service.".to_string();
+                    self.status_is_err = false;
+                }
+                if ui.button("Refresh Status").clicked() {
+                    self.daemon_running = is_daemon_running();
+                }
             });
+        });
     }
 }
 
@@ -889,53 +1092,91 @@ impl App for PredatorGuiApp {
         self.drain_worker_events();
         self.poll_capture();
 
-        ui.column().w_fill().h_fill().p(16).gap(12).children(|ui| {
-            // Header
-            ui.row().w_fill().gap(10).children(|ui| {
-                ui.heading("PredatorSense");
-                ui.badge("CPUI");
-                if self.demo {
-                    ui.badge("DEMO").warning();
-                }
-                if self.daemon_running {
-                    ui.badge("Service ON").success();
-                } else {
-                    ui.badge("Service OFF").warning();
-                }
-                ui.spacer();
+        let theme = ui.theme();
+
+        ui.row().w_fill().h_fill().children(|ui| {
+            // Left Sidebar
+            ui.container(
+                Style::column()
+                    .w(220)
+                    .h_fill()
+                    .p(14)
+                    .gap(6)
+                    .bg(theme.surface)
+                    .border(1.0, theme.border),
+            )
+            .children(|ui| {
+                ui.row().gap(8).p(6).children(|ui| {
+                    ui.heading("PredatorSense");
+                    if self.demo {
+                        ui.badge("DEMO").warning();
+                    }
+                });
+                ui.text("PH16-72 · CPUI").muted();
+
+                ui.sidebar_label("SYSTEM");
+                ui.sidebar_item(&mut self.tab, GuiTab::Dashboard, "Thermals & Fans");
+                ui.sidebar_item(&mut self.tab, GuiTab::Lighting, "Pulsar RGB");
+                ui.sidebar_item(&mut self.tab, GuiTab::Hardware, "Hardware Toggles");
+
+                ui.sidebar_label("KEYMAPPER");
+                ui.sidebar_item(&mut self.tab, GuiTab::Remaps, "Key Remaps")
+                    .badge(format!("{}", self.config.remaps.len()));
+                ui.sidebar_item(&mut self.tab, GuiTab::Shortcuts, "System Shortcuts");
                 if self.conflicts.is_empty() {
-                    ui.badge("0 Conflicts").success();
+                    ui.sidebar_item(&mut self.tab, GuiTab::Conflicts, "Conflicts");
                 } else {
-                    ui.badge(format!("{} Conflict(s)", self.conflicts.len()))
-                        .danger();
+                    ui.sidebar_item(&mut self.tab, GuiTab::Conflicts, "Conflicts")
+                        .badge(format!("{}", self.conflicts.len()));
+                }
+                ui.sidebar_item(&mut self.tab, GuiTab::Service, "Background Service");
+
+                ui.spacer();
+                if self.daemon_running {
+                    ui.badge("Service: ON").success();
+                } else {
+                    ui.badge("Service: OFF").warning();
                 }
             });
 
-            // Tabs
-            let tabs = [
-                (GuiTab::Sense, "PredatorSense"),
-                (GuiTab::Remaps, "Key Remaps"),
-                (GuiTab::Shortcuts, "System Shortcuts"),
-                (GuiTab::Conflicts, "Conflicts"),
-                (GuiTab::Service, "Service"),
-            ];
-            ui.tabs(&mut self.tab, &tabs);
+            // Main Workspace
+            ui.column().w_fill().h_fill().p(20).gap(14).children(|ui| {
+                let title = match self.tab {
+                    GuiTab::Dashboard => "Thermals & Cooling",
+                    GuiTab::Lighting => "Pulsar RGB Lighting",
+                    GuiTab::Hardware => "Hardware Toggles",
+                    GuiTab::Remaps => "Key & Chord Remapper",
+                    GuiTab::Shortcuts => "System Keyboard Shortcuts",
+                    GuiTab::Conflicts => "Conflict Scanner",
+                    GuiTab::Service => "Background Remapper Service",
+                };
+                ui.row().w_fill().gap(10).children(|ui| {
+                    ui.heading(title);
+                    ui.spacer();
+                    if self.conflicts.is_empty() {
+                        ui.badge("0 Conflicts").success();
+                    } else {
+                        ui.badge(format!("{} Conflict(s)", self.conflicts.len()))
+                            .danger();
+                    }
+                });
 
-            // Body
-            match self.tab {
-                GuiTab::Sense => self.render_sense_tab(ui),
-                GuiTab::Remaps => self.render_remaps_tab(ui),
-                GuiTab::Shortcuts => self.render_shortcuts_tab(ui),
-                GuiTab::Conflicts => self.render_conflicts_tab(ui),
-                GuiTab::Service => self.render_service_tab(ui),
-            }
+                match self.tab {
+                    GuiTab::Dashboard => self.render_dashboard_tab(ui),
+                    GuiTab::Lighting => self.render_lighting_tab(ui),
+                    GuiTab::Hardware => self.render_hardware_tab(ui),
+                    GuiTab::Remaps => self.render_remaps_tab(ui),
+                    GuiTab::Shortcuts => self.render_shortcuts_tab(ui),
+                    GuiTab::Conflicts => self.render_conflicts_tab(ui),
+                    GuiTab::Service => self.render_service_tab(ui),
+                }
 
-            // Footer status bar
-            if self.status_is_err {
-                ui.alert(&self.status_msg).danger();
-            } else {
-                ui.text(&self.status_msg).muted();
-            }
+                if self.status_is_err {
+                    ui.alert(&self.status_msg).danger();
+                } else {
+                    ui.text(&self.status_msg).muted();
+                }
+            });
         });
     }
 }
@@ -945,9 +1186,15 @@ pub fn run_gui(
     config_path: Option<PathBuf>,
     keymaps_path: PathBuf,
 ) -> Result<(), String> {
+    let predator_theme = Theme::dark()
+        .with_base_color(BaseColor::Zinc)
+        .with_accent(Color::hex(0x00AEC7))
+        .with_radius(8.0);
+
     let options = Options::new("PredatorSense")
-        .size(980, 680)
-        .min_size(780, 540)
+        .theme(predator_theme)
+        .size(1040, 700)
+        .min_size(820, 560)
         .centered();
     cpui::run(options, PredatorGuiApp::new(demo, config_path, keymaps_path))
         .map_err(|e| format!("Failed launching CPUI GUI: {e:?}"))
