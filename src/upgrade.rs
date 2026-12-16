@@ -216,14 +216,27 @@ pub fn self_upgrade() -> Result<(), String> {
         return Err("cargo build --release failed".to_string());
     }
 
+    let was_remap_active = Command::new("systemctl")
+        .args(["is-active", "--quiet", "predator-remap.service"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if was_remap_active {
+        println!("[*] Stopping predator-remap.service before binary replacement...");
+        let _ = run_privileged("systemctl", &["stop", "predator-remap.service"]);
+    }
+    let _ = run_privileged("pkill", &["-f", "predator-(sense|remap).*--daemon"]);
+
     let built_bin = repo.join("target").join("release").join("predator-sense");
     println!("[*] Installing binary to /usr/local/bin/predator-sense...");
-    run_privileged("cp", &[&built_bin.to_string_lossy(), "/usr/local/bin/predator-sense"])?;
+    run_privileged(
+        "install",
+        &["-m", "0755", &built_bin.to_string_lossy(), "/usr/local/bin/predator-sense"],
+    )?;
     run_privileged(
         "ln",
         &["-sf", "/usr/local/bin/predator-sense", "/usr/local/bin/predator-lights"],
     )?;
-    run_privileged("chmod", &["+x", "/usr/local/bin/predator-sense"])?;
 
     if Path::new("/etc/systemd/system").is_dir() {
         for svc in ["predator-sense.service", "predator-remap.service"] {
@@ -234,14 +247,9 @@ pub fn self_upgrade() -> Result<(), String> {
             }
         }
         let _ = run_privileged("systemctl", &["daemon-reload"]);
-        let remap_active = Command::new("systemctl")
-            .args(["is-active", "--quiet", "predator-remap.service"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if remap_active {
+        if was_remap_active {
             println!("[*] Restarting predator-remap.service...");
-            let _ = run_privileged("systemctl", &["restart", "predator-remap.service"]);
+            let _ = run_privileged("systemctl", &["start", "predator-remap.service"]);
         }
     }
 

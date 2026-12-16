@@ -11,6 +11,7 @@ src/
 ├── sense.rs       # Linuwu-Sense (acer-wmi) profiles, fan control, toggles, telemetry, and Doctor checks
 ├── wallpaper.rs   # Desktop wallpaper detection (GNOME/swww/hyprpaper/pywal) & native image quantization
 ├── config.rs      # Persistent XDG JSON state (~/.config/predator-lights/settings.json) & color parsing
+├── upgrade.rs     # Git/Cargo self-upgrade (`--upgrade`, `--check-update`) with service stop/restart
 ├── remap_gui.rs   # Unified CPU-rendered CPUI GUI (PredatorSense + Key Remaps, Shortcuts, Conflicts, Service)
 ├── remap_daemon.rs# Pure-Rust evdev + uinput key/chord remapping daemon (PredatorSense, Copilot, etc.)
 ├── shortcuts.rs   # System keyboard shortcuts hook (GNOME gsettings custom-keybindings & scanner)
@@ -22,6 +23,7 @@ kernel/
 └── dkms.conf            # DKMS definition for automatic rebuilds across kernel upgrades
 
 scripts/
+├── install.sh             # One-step installer (deps, DKMS, udev, atomic binary install, systemd units)
 ├── install-module.sh      # DKMS build/install + unified udev rules for HID, EC lighting, acer-wmi, and uinput
 ├── predator-sense.service # Optional systemd oneshot unit running `predator-sense --restore` on boot
 └── predator-remap.service # Optional systemd daemon unit running `predator-sense --daemon` on boot
