@@ -1,4 +1,6 @@
-use crate::lighting::{LightingController, SYSFS_PLATFORM};
+use crate::config::AppState;
+use crate::lighting::{LightingController, SyncReport, SYSFS_PLATFORM};
+use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -62,6 +64,19 @@ pub const SYSTEM_TOGGLES: &[(&str, &str, &str)] = &[
         "Full discharge/recharge battery gauge calibration",
     ),
 ];
+
+pub fn normalize_thermal_profile(name: &str) -> Option<&'static str> {
+    let lower = name.trim().to_lowercase();
+    THERMAL_PROFILES
+        .iter()
+        .find(|(f, _, _)| *f == lower)
+        .or_else(|| THERMAL_PROFILES.iter().find(|(_, s, _)| *s == lower))
+        .map(|(f, _, _)| *f)
+}
+
+pub fn is_persistent_toggle(key: &str) -> bool {
+    key != "battery_calibration" && SYSTEM_TOGGLES.iter().any(|(k, _, _)| *k == key)
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Telemetry {
@@ -223,10 +238,15 @@ impl SenseController {
             return Some(self.demo_profile.clone());
         }
         let raw = Self::read_trimmed(&self.find_profile_file()?)?;
-        for &(friendly, sysfs, _) in THERMAL_PROFILES {
-            if raw == sysfs || raw == friendly {
-                return Some(friendly.to_string());
-            }
+        if let Some(&(friendly, _, _)) = THERMAL_PROFILES.iter().find(|&&(_, sysfs, _)| raw == sysfs)
+        {
+            return Some(friendly.to_string());
+        }
+        if let Some(&(friendly, _, _)) = THERMAL_PROFILES
+            .iter()
+            .find(|&&(friendly, _, _)| raw == friendly)
+        {
+            return Some(friendly.to_string());
         }
         Some(raw)
     }
@@ -336,6 +356,54 @@ impl SenseController {
             label,
             if enabled { "ON" } else { "OFF" }
         ))
+    }
+
+    /// Restore saved thermal profile, fan speeds, and persistent hardware toggles.
+    /// Thermal profile is applied before fan speed because profile transitions on
+    /// `acer-wmi` can reset manual fan control back to auto.
+    pub fn restore_saved(&mut self, state: &AppState) -> SyncReport {
+        let mut results = HashMap::new();
+        if let Some(ref prof) = state.thermal_profile {
+            results.insert(
+                "thermal_profile".into(),
+                self.set_thermal_profile(prof).map(|_| ()),
+            );
+        }
+        if let Some((cpu, gpu)) = state.fan_speed {
+            results.insert(
+                "fan_speed".into(),
+                self.set_fan_speed(cpu, gpu).map(|_| ()),
+            );
+        }
+        for (key, enabled) in &state.toggles {
+            if !is_persistent_toggle(key) {
+                continue;
+            }
+            results.insert(key.clone(), self.set_toggle(key, *enabled).map(|_| ()));
+        }
+        SyncReport { results }
+    }
+
+    /// Snapshot live thermal profile, fan speeds, and persistent hardware toggles into `state`.
+    pub fn capture_into_state(&self, state: &mut AppState) {
+        if let Some(prof) = self.get_thermal_profile() {
+            state.thermal_profile = Some(
+                normalize_thermal_profile(&prof)
+                    .map(str::to_string)
+                    .unwrap_or(prof),
+            );
+        }
+        if let Some(fans) = self.get_fan_speed() {
+            state.fan_speed = Some(fans);
+        }
+        for &(key, _, _) in SYSTEM_TOGGLES {
+            if !is_persistent_toggle(key) {
+                continue;
+            }
+            if let Some(val) = self.get_toggle(key) {
+                state.toggles.insert(key.to_string(), val);
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -753,6 +821,56 @@ mod tests {
         assert_eq!(tel.cpu_fan_rpm, Some(2400));
         assert_eq!(tel.gpu_fan_rpm, Some(2500));
         assert_eq!(tel.cpu_temp_c, Some(62.0));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_sense_restore_and_capture() {
+        let dir = std::env::temp_dir().join("predator_rust_test_sense_restore");
+        let _ = fs::remove_dir_all(&dir);
+        let pp = dir.join("platform-profile").join("platform-profile-0");
+        let ps = dir.join("predator_sense");
+        fs::create_dir_all(&pp).unwrap();
+        fs::create_dir_all(&ps).unwrap();
+
+        fs::write(pp.join("profile"), "balanced\n").unwrap();
+        fs::write(ps.join("fan_speed"), "0,0\n").unwrap();
+        for (k, _, _) in SYSTEM_TOGGLES {
+            fs::write(ps.join(k), "0\n").unwrap();
+        }
+
+        let mut ctl = SenseController::with_paths(dir.clone(), dir.join("no-ec"), false);
+        let mut state = AppState {
+            thermal_profile: Some("turbo".to_string()),
+            fan_speed: Some((80, 90)),
+            ..Default::default()
+        };
+        state.toggles.insert("battery_limiter".to_string(), true);
+        state.toggles.insert("lcd_override".to_string(), true);
+        // Safety: battery_calibration must never be restored on boot
+        state.toggles.insert("battery_calibration".to_string(), true);
+
+        let rep = ctl.restore_saved(&state);
+        assert!(rep.all_ok(), "failed: {:?}", rep.failed_names());
+        assert_eq!(
+            fs::read_to_string(pp.join("profile")).unwrap().trim(),
+            "performance"
+        );
+        assert_eq!(
+            fs::read_to_string(ps.join("fan_speed")).unwrap().trim(),
+            "80,90"
+        );
+        assert_eq!(ctl.get_toggle("battery_limiter"), Some(true));
+        assert_eq!(ctl.get_toggle("lcd_override"), Some(true));
+        assert_eq!(ctl.get_toggle("battery_calibration"), Some(false));
+
+        let mut captured = AppState::default();
+        ctl.capture_into_state(&mut captured);
+        assert_eq!(captured.thermal_profile.as_deref(), Some("turbo"));
+        assert_eq!(captured.fan_speed, Some((80, 90)));
+        assert_eq!(captured.toggles.get("battery_limiter"), Some(&true));
+        assert!(!captured.toggles.contains_key("battery_calibration"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

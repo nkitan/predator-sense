@@ -14,6 +14,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 use std::io;
+use std::path::PathBuf;
 use std::time::Duration;
 
 // 90–95% neutral charcoal palette + single restrained accent (taste-skill)
@@ -108,8 +109,8 @@ struct UiApp {
 }
 
 impl UiApp {
-    fn new(demo: bool) -> Self {
-        let worker = spawn_worker(demo);
+    fn new(demo: bool, config_path: Option<PathBuf>) -> Self {
+        let worker = spawn_worker(demo, config_path);
         let mut rows = vec![
             RowKind::Section("Thermals"),
             RowKind::ThermalProfile,
@@ -302,8 +303,7 @@ impl UiApp {
             RowKind::AnimSpeed => {
                 let next = (self.lighting.anim_speed as isize + delta).clamp(1, 9) as u8;
                 self.lighting.anim_speed = next;
-                self.toast = format!("Effect speed set to {}/9", next);
-                self.toast_error = false;
+                let _ = self.worker.tx.send(WorkerCommand::SetAnimSpeed(next));
             }
             RowKind::Toggle(key, _) => {
                 let cur = self.get_toggle_val(key).unwrap_or(false);
@@ -1009,7 +1009,7 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
         .split(vertical[1])[1]
 }
 
-pub fn run_tui(demo: bool) -> Result<(), String> {
+pub fn run_tui(demo: bool, config_path: Option<PathBuf>) -> Result<(), String> {
     enable_raw_mode().map_err(|e| format!("Failed enabling raw mode: {}", e))?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)
@@ -1019,7 +1019,7 @@ pub fn run_tui(demo: bool) -> Result<(), String> {
     let mut terminal =
         Terminal::new(backend).map_err(|e| format!("Failed creating terminal: {}", e))?;
 
-    let mut app = UiApp::new(demo);
+    let mut app = UiApp::new(demo, config_path);
     let result = run_loop(&mut terminal, &mut app);
 
     let _ = app.worker.tx.send(WorkerCommand::Shutdown);

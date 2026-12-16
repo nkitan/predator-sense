@@ -1,6 +1,7 @@
 [Unit]
-Description=Restore Acer Predator Helios 16 (PH16-72) Lighting State
-After=multi-user.target systemd-udev-settle.service
+Description=Restore Acer Predator Helios 16 (PH16-72) Settings & Lighting State
+After=multi-user.target systemd-modules-load.service systemd-udev-settle.service
+Wants=systemd-udev-settle.service
 
 [Service]
 Type=oneshot

@@ -1,7 +1,8 @@
 use crate::config::{AppState, Rgb};
 use crate::lighting::LightingController;
-use crate::sense::{DoctorCheck, SenseController, Telemetry};
+use crate::sense::{DoctorCheck, SenseController, Telemetry, is_persistent_toggle, normalize_thermal_profile};
 use crate::wallpaper;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,6 +15,7 @@ pub enum WorkerCommand {
     SetFans(u8, u8),
     SetToggle(String, bool),
     SetBrightness(u8),
+    SetAnimSpeed(u8),
     SetZoneColor { target: String, rgb: Rgb },
     SetKeyboardMode { mode: String, speed: u8 },
     SetLightbarMode { mode: String, speed: u8 },
@@ -35,13 +37,14 @@ pub struct WorkerHandle {
     pub rx: Receiver<WorkerEvent>,
 }
 
-pub fn spawn_worker(demo: bool) -> WorkerHandle {
+pub fn spawn_worker(demo: bool, config_path: Option<PathBuf>) -> WorkerHandle {
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCommand>();
     let (evt_tx, evt_rx) = mpsc::channel::<WorkerEvent>();
 
     thread::spawn(move || {
         let mut sense = SenseController::new(demo);
-        let mut lighting = LightingController::new(demo);
+        let resolved_cfg = AppState::resolve_path(config_path.as_deref());
+        let mut lighting = LightingController::with_config_path(resolved_cfg, demo);
 
         // Send initial state & telemetry immediately
         let _ = evt_tx.send(WorkerEvent::LightingState(lighting.state.clone()));
@@ -89,6 +92,11 @@ fn handle_command(
         }
         WorkerCommand::SetProfile(prof) => match sense.set_thermal_profile(&prof) {
             Ok(msg) => {
+                if let Some(norm) = normalize_thermal_profile(&prof) {
+                    lighting.state.thermal_profile = Some(norm.to_string());
+                    lighting.save_state();
+                }
+                let _ = evt_tx.send(WorkerEvent::LightingState(lighting.state.clone()));
                 let _ = evt_tx.send(WorkerEvent::Toast {
                     message: msg,
                     is_error: false,
@@ -104,6 +112,9 @@ fn handle_command(
         },
         WorkerCommand::SetFans(cpu, gpu) => match sense.set_fan_speed(cpu, gpu) {
             Ok(msg) => {
+                lighting.state.fan_speed = Some((cpu.min(100), gpu.min(100)));
+                lighting.save_state();
+                let _ = evt_tx.send(WorkerEvent::LightingState(lighting.state.clone()));
                 let _ = evt_tx.send(WorkerEvent::Toast {
                     message: msg,
                     is_error: false,
@@ -119,6 +130,11 @@ fn handle_command(
         },
         WorkerCommand::SetToggle(key, enabled) => match sense.set_toggle(&key, enabled) {
             Ok(msg) => {
+                if is_persistent_toggle(&key) {
+                    lighting.state.toggles.insert(key, enabled);
+                    lighting.save_state();
+                }
+                let _ = evt_tx.send(WorkerEvent::LightingState(lighting.state.clone()));
                 let _ = evt_tx.send(WorkerEvent::Toast {
                     message: msg,
                     is_error: false,
@@ -132,6 +148,26 @@ fn handle_command(
                 });
             }
         },
+        WorkerCommand::SetAnimSpeed(speed) => {
+            let sp = speed.clamp(1, 9);
+            let report = lighting.set_anim_speed(sp);
+            let _ = evt_tx.send(WorkerEvent::LightingState(lighting.state.clone()));
+            if report.all_ok() {
+                let _ = evt_tx.send(WorkerEvent::Toast {
+                    message: format!("Effect speed → {}/9", sp),
+                    is_error: false,
+                });
+            } else {
+                let _ = evt_tx.send(WorkerEvent::Toast {
+                    message: format!(
+                        "Effect speed {}/9 (failed: {})",
+                        sp,
+                        report.failed_names().join(", ")
+                    ),
+                    is_error: true,
+                });
+            }
+        }
         WorkerCommand::SetBrightness(val) => {
             let report = lighting.apply_brightness(val);
             let _ = evt_tx.send(WorkerEvent::LightingState(lighting.state.clone()));

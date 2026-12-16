@@ -6,9 +6,10 @@ mod wallpaper;
 mod worker;
 
 use clap::Parser;
-use config::parse_color;
+use config::{AppState, parse_color};
 use lighting::LightingController;
-use sense::{CheckStatus, SenseController};
+use sense::{CheckStatus, SenseController, is_persistent_toggle, normalize_thermal_profile};
+use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -33,9 +34,17 @@ struct Cli {
     #[arg(long)]
     status: bool,
 
-    /// Restore saved lighting colors & brightness from settings.json (for systemd boot)
+    /// Path to settings.json (defaults to XDG config dir, or user config when run as root)
+    #[arg(long)]
+    config: Option<PathBuf>,
+
+    /// Restore all saved settings (thermals, fans, toggles & lighting) from settings.json (for systemd boot)
     #[arg(long)]
     restore: bool,
+
+    /// Snapshot current live thermal profile, fan speeds & hardware toggles into settings.json
+    #[arg(long)]
+    save: bool,
 
     /// Set thermal/performance profile: eco, quiet, balanced, performance, turbo
     #[arg(long)]
@@ -247,6 +256,7 @@ fn run() -> Result<(), String> {
     let has_cli_action = cli.doctor
         || cli.status
         || cli.restore
+        || cli.save
         || cli.profile.is_some()
         || cli.fans.is_some()
         || cli.battery_limit.is_some()
@@ -271,20 +281,50 @@ fn run() -> Result<(), String> {
         || cli.brightness.is_some();
 
     if cli.tui || cli.demo || !has_cli_action {
-        return tui::run_tui(cli.demo);
+        return tui::run_tui(cli.demo, cli.config);
     }
 
+    let config_path = AppState::resolve_path(cli.config.as_deref());
     let mut sense = SenseController::new(false);
     if cli.doctor {
         print_doctor(&sense);
     }
+
+    if cli.restore {
+        let state = AppState::load(&config_path);
+        let mut rep = sense.restore_saved(&state);
+        let lighting = LightingController::with_config_path(config_path.clone(), false);
+        rep.merge(lighting.restore_saved());
+        if rep.all_ok() {
+            println!(
+                "[+] Restored all saved settings from {}.",
+                config_path.display()
+            );
+        } else {
+            eprintln!(
+                "[!] Partial restore from {} — failed: {}",
+                config_path.display(),
+                rep.failed_names().join(", ")
+            );
+        }
+        return Ok(());
+    }
+
     if let Some(ref prof) = cli.profile {
         let msg = sense.set_thermal_profile(prof)?;
+        if let Some(norm) = normalize_thermal_profile(prof) {
+            AppState::update_file(&config_path, |s| {
+                s.thermal_profile = Some(norm.to_string());
+            })?;
+        }
         println!("[+] {msg}");
     }
     if let Some(ref fans) = cli.fans {
         let (c, g) = parse_fan_spec(fans)?;
         let msg = sense.set_fan_speed(c, g)?;
+        AppState::update_file(&config_path, |s| {
+            s.fan_speed = Some((c.min(100), g.min(100)));
+        })?;
         println!("[+] {msg}");
     }
     for (flag, key, name) in [
@@ -301,15 +341,28 @@ fn run() -> Result<(), String> {
         if let Some(val) = flag {
             let en = parse_on_off(val, name)?;
             let msg = sense.set_toggle(key, en)?;
+            if is_persistent_toggle(key) {
+                AppState::update_file(&config_path, |s| {
+                    s.toggles.insert(key.to_string(), en);
+                })?;
+            }
             println!("[+] {msg}");
         }
+    }
+    if cli.save {
+        AppState::update_file(&config_path, |s| {
+            sense.capture_into_state(s);
+        })?;
+        println!(
+            "[+] Saved current system & lighting settings to {}.",
+            config_path.display()
+        );
     }
     if cli.status {
         print_status(&mut sense);
     }
 
-    let has_lighting_cmd = cli.restore
-        || cli.all.is_some()
+    let has_lighting_cmd = cli.all.is_some()
         || cli.wallpaper.is_some()
         || cli.lightbar.is_some()
         || cli.lightbar_7zones.is_some()
@@ -328,20 +381,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    let mut lighting = LightingController::new(false);
-
-    if cli.restore {
-        let rep = lighting.restore_saved();
-        if rep.all_ok() {
-            println!("[+] Restored saved lighting state.");
-        } else {
-            eprintln!(
-                "[!] Partial restore — failed: {}",
-                rep.failed_names().join(", ")
-            );
-        }
-        return Ok(());
-    }
+    let mut lighting = LightingController::with_config_path(config_path, false);
 
     if let Some(b) = cli.brightness
         && !has_lighting_cmd

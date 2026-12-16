@@ -131,6 +131,10 @@ impl SyncReport {
         names.sort();
         names
     }
+
+    pub fn merge(&mut self, other: SyncReport) {
+        self.results.extend(other.results);
+    }
 }
 
 pub struct LightingController {
@@ -141,8 +145,7 @@ pub struct LightingController {
 }
 
 impl LightingController {
-    pub fn new(demo: bool) -> Self {
-        let state_path = AppState::default_path();
+    pub fn with_config_path(state_path: PathBuf, demo: bool) -> Self {
         let state = AppState::load(&state_path);
         Self {
             state,
@@ -163,7 +166,7 @@ impl LightingController {
         }
     }
 
-    fn save_state(&self) {
+    pub fn save_state(&self) {
         if !self.demo {
             let _ = self.state.save(&self.state_path);
         }
@@ -239,6 +242,18 @@ impl LightingController {
         })
     }
 
+    fn write_lightbar_7zones_hw(&self, zones: [Rgb; 7], active_b: u8) -> Result<(), String> {
+        if self.demo {
+            return Ok(());
+        }
+        let hexes: Vec<String> = zones
+            .iter()
+            .map(|c| format!("{:02x}{:02x}{:02x}", c[0], c[1], c[2]))
+            .collect();
+        let payload = format!("{} {}", active_b.min(10), hexes.join(" "));
+        Self::write_ec_sysfs(&self.lightbar_path(), &payload, "Rear Lightbar")
+    }
+
     pub fn set_lightbar_7zones(
         &mut self,
         zones: [Rgb; 7],
@@ -254,19 +269,25 @@ impl LightingController {
             self.state.device_brightness("lightbar")
         };
         self.save_state();
-        if self.demo {
-            return Ok(());
-        }
-        let hexes: Vec<String> = zones
-            .iter()
-            .map(|c| format!("{:02x}{:02x}{:02x}", c[0], c[1], c[2]))
-            .collect();
-        let payload = format!("{} {}", active_b, hexes.join(" "));
-        Self::write_ec_sysfs(&self.lightbar_path(), &payload, "Rear Lightbar")
+        self.write_lightbar_7zones_hw(zones, active_b)
     }
 
     pub fn set_lightbar_uniform(&mut self, rgb: Rgb, brightness: Option<u8>) -> Result<(), String> {
         self.set_lightbar_7zones([rgb; 7], brightness)
+    }
+
+    fn write_lightbar_mode_hw(&self, mode: &str, speed: u8, active_b: u8) -> Result<(), String> {
+        let mode_lower = mode.to_lowercase();
+        let mode_id = EC_LIGHTBAR_MODES
+            .iter()
+            .find(|(k, _)| *k == mode_lower)
+            .map(|(_, v)| *v)
+            .ok_or_else(|| format!("Unknown lightbar mode '{}'", mode))?;
+        if self.demo {
+            return Ok(());
+        }
+        let payload = format!("{} {} {}", mode_id, speed.clamp(1, 9), active_b.min(10));
+        Self::write_ec_sysfs(&self.lightbar_mode_path(), &payload, "Rear Lightbar mode")
     }
 
     pub fn set_lightbar_mode(
@@ -276,12 +297,10 @@ impl LightingController {
         brightness: Option<u8>,
     ) -> Result<(), String> {
         let mode_lower = mode.to_lowercase();
-        let mode_id = EC_LIGHTBAR_MODES
-            .iter()
-            .find(|(k, _)| *k == mode_lower)
-            .map(|(_, v)| *v)
-            .ok_or_else(|| format!("Unknown lightbar mode '{}'", mode))?;
-        self.state.lightbar_mode = mode_lower;
+        if !EC_LIGHTBAR_MODES.iter().any(|(k, _)| *k == mode_lower) {
+            return Err(format!("Unknown lightbar mode '{}'", mode));
+        }
+        self.state.lightbar_mode = mode_lower.clone();
         self.state.anim_speed = speed.clamp(1, 9);
         let active_b = if let Some(b) = brightness {
             let b = b.min(10);
@@ -291,11 +310,21 @@ impl LightingController {
             self.state.device_brightness("lightbar")
         };
         self.save_state();
+        self.write_lightbar_mode_hw(&mode_lower, self.state.anim_speed, active_b)
+    }
+
+    fn write_base_logo_hw(&self, rgb: Rgb, active_b: u8) -> Result<(), String> {
         if self.demo {
             return Ok(());
         }
-        let payload = format!("{} {} {}", mode_id, self.state.anim_speed, active_b);
-        Self::write_ec_sysfs(&self.lightbar_mode_path(), &payload, "Rear Lightbar mode")
+        let payload = format!(
+            "{} {:02x}{:02x}{:02x}",
+            active_b.min(10),
+            rgb[0],
+            rgb[1],
+            rgb[2]
+        );
+        Self::write_ec_sysfs(&self.base_logo_path(), &payload, "Base Logo")
     }
 
     pub fn set_base_logo(&mut self, rgb: Rgb, brightness: Option<u8>) -> Result<(), String> {
@@ -308,32 +337,14 @@ impl LightingController {
             self.state.device_brightness("base_logo")
         };
         self.save_state();
-        if self.demo {
-            return Ok(());
-        }
-        let payload = format!("{} {:02x}{:02x}{:02x}", active_b, rgb[0], rgb[1], rgb[2]);
-        Self::write_ec_sysfs(&self.base_logo_path(), &payload, "Base Logo")
+        self.write_base_logo_hw(rgb, active_b)
     }
 
     // ------------------------------------------------------------------
     // Darfon Cover Logo (3 Zones) (0x0D62:0xBA51)
     // ------------------------------------------------------------------
 
-    pub fn set_cover_logo_3zones(
-        &mut self,
-        zones: [Rgb; 3],
-        brightness: Option<u8>,
-    ) -> Result<(), String> {
-        self.state.cover_logo_zones = zones;
-        self.state.cover_logo_mode = "static".to_string();
-        let active_b = if let Some(b) = brightness {
-            let b = b.min(10);
-            self.state.cover_logo_brightness = Some(b);
-            b
-        } else {
-            self.state.device_brightness("cover_logo")
-        };
-        self.save_state();
+    fn write_cover_logo_3zones_hw(&self, zones: [Rgb; 3], active_b: u8) -> Result<(), String> {
         if self.demo {
             return Ok(());
         }
@@ -361,28 +372,13 @@ impl LightingController {
         Ok(())
     }
 
-    pub fn set_cover_logo_uniform(
+    pub fn set_cover_logo_3zones(
         &mut self,
-        rgb: Rgb,
+        zones: [Rgb; 3],
         brightness: Option<u8>,
     ) -> Result<(), String> {
-        self.set_cover_logo_3zones([rgb; 3], brightness)
-    }
-
-    pub fn set_cover_logo_mode(
-        &mut self,
-        mode: &str,
-        speed: u8,
-        brightness: Option<u8>,
-    ) -> Result<(), String> {
-        let mode_lower = mode.to_lowercase();
-        let mode_id = DARFON_MODES
-            .iter()
-            .find(|(k, _)| *k == mode_lower)
-            .map(|(_, v)| *v)
-            .ok_or_else(|| format!("Unknown cover logo mode '{}'", mode))?;
-        self.state.cover_logo_mode = mode_lower;
-        self.state.anim_speed = speed.clamp(1, 9);
+        self.state.cover_logo_zones = zones;
+        self.state.cover_logo_mode = "static".to_string();
         let active_b = if let Some(b) = brightness {
             let b = b.min(10);
             self.state.cover_logo_brightness = Some(b);
@@ -391,6 +387,24 @@ impl LightingController {
             self.state.device_brightness("cover_logo")
         };
         self.save_state();
+        self.write_cover_logo_3zones_hw(zones, active_b)
+    }
+
+    pub fn set_cover_logo_uniform(
+        &mut self,
+        rgb: Rgb,
+        brightness: Option<u8>,
+    ) -> Result<(), String> {
+        self.set_cover_logo_3zones([rgb; 3], brightness)
+    }
+
+    fn write_cover_logo_mode_hw(&self, mode: &str, speed: u8, active_b: u8) -> Result<(), String> {
+        let mode_lower = mode.to_lowercase();
+        let mode_id = DARFON_MODES
+            .iter()
+            .find(|(k, _)| *k == mode_lower)
+            .map(|(_, v)| *v)
+            .ok_or_else(|| format!("Unknown cover logo mode '{}'", mode))?;
         if self.demo {
             return Ok(());
         }
@@ -402,24 +416,40 @@ impl LightingController {
         thread::sleep(Duration::from_millis(10));
 
         let b_byte = (active_b.min(10)) * 10;
+        let sp = speed.clamp(1, 9);
         Self::send_feature(
             &dev,
-            make_9byte_report([0x08, 0x00, 0x02, 0x05, self.state.anim_speed, b_byte, 0x01]),
+            make_9byte_report([0x08, 0x00, 0x02, 0x05, sp, b_byte, 0x01]),
         )?;
         thread::sleep(Duration::from_millis(20));
         Self::send_feature(
             &dev,
-            make_9byte_report([
-                0x14,
-                0x00,
-                0x05,
-                mode_id,
-                self.state.anim_speed,
-                b_byte,
-                0x00,
-            ]),
+            make_9byte_report([0x14, 0x00, 0x05, mode_id, sp, b_byte, 0x00]),
         )?;
         Ok(())
+    }
+
+    pub fn set_cover_logo_mode(
+        &mut self,
+        mode: &str,
+        speed: u8,
+        brightness: Option<u8>,
+    ) -> Result<(), String> {
+        let mode_lower = mode.to_lowercase();
+        if !DARFON_MODES.iter().any(|(k, _)| *k == mode_lower) {
+            return Err(format!("Unknown cover logo mode '{}'", mode));
+        }
+        self.state.cover_logo_mode = mode_lower.clone();
+        self.state.anim_speed = speed.clamp(1, 9);
+        let active_b = if let Some(b) = brightness {
+            let b = b.min(10);
+            self.state.cover_logo_brightness = Some(b);
+            b
+        } else {
+            self.state.device_brightness("cover_logo")
+        };
+        self.save_state();
+        self.write_cover_logo_mode_hw(&mode_lower, self.state.anim_speed, active_b)
     }
 
     // ------------------------------------------------------------------
@@ -454,18 +484,7 @@ impl LightingController {
         Ok(())
     }
 
-    pub fn set_keyboard_static(&mut self, rgb: Rgb, brightness: Option<u8>) -> Result<(), String> {
-        self.state.kb_zones = None;
-        self.state.kb_rgb = rgb;
-        self.state.kb_mode = "static".to_string();
-        let active_b = if let Some(b) = brightness {
-            let b = b.min(10);
-            self.state.keyboard_brightness = Some(b);
-            b
-        } else {
-            self.state.device_brightness("keyboard")
-        };
-        self.save_state();
+    fn write_keyboard_static_hw(&self, rgb: Rgb, active_b: u8) -> Result<(), String> {
         if self.demo {
             return Ok(());
         }
@@ -499,12 +518,9 @@ impl LightingController {
         Ok(())
     }
 
-    pub fn set_keyboard_zones(
-        &mut self,
-        zones: [Rgb; 4],
-        brightness: Option<u8>,
-    ) -> Result<(), String> {
-        self.state.kb_zones = Some(zones);
+    pub fn set_keyboard_static(&mut self, rgb: Rgb, brightness: Option<u8>) -> Result<(), String> {
+        self.state.kb_zones = None;
+        self.state.kb_rgb = rgb;
         self.state.kb_mode = "static".to_string();
         let active_b = if let Some(b) = brightness {
             let b = b.min(10);
@@ -514,6 +530,10 @@ impl LightingController {
             self.state.device_brightness("keyboard")
         };
         self.save_state();
+        self.write_keyboard_static_hw(rgb, active_b)
+    }
+
+    fn write_keyboard_zones_hw(&self, zones: [Rgb; 4], active_b: u8) -> Result<(), String> {
         if self.demo {
             return Ok(());
         }
@@ -536,20 +556,13 @@ impl LightingController {
         Self::stream_matrix(&dev, &buf, false, active_b)
     }
 
-    pub fn set_keyboard_mode(
+    pub fn set_keyboard_zones(
         &mut self,
-        mode: &str,
-        speed: u8,
+        zones: [Rgb; 4],
         brightness: Option<u8>,
     ) -> Result<(), String> {
-        let mode_lower = mode.to_lowercase();
-        let mode_id = KEYBOARD_MODES
-            .iter()
-            .find(|(k, _)| *k == mode_lower)
-            .map(|(_, v)| *v)
-            .ok_or_else(|| format!("Unknown keyboard mode '{}'", mode))?;
-        self.state.kb_mode = mode_lower;
-        self.state.anim_speed = speed.clamp(1, 9);
+        self.state.kb_zones = Some(zones);
+        self.state.kb_mode = "static".to_string();
         let active_b = if let Some(b) = brightness {
             let b = b.min(10);
             self.state.keyboard_brightness = Some(b);
@@ -558,6 +571,16 @@ impl LightingController {
             self.state.device_brightness("keyboard")
         };
         self.save_state();
+        self.write_keyboard_zones_hw(zones, active_b)
+    }
+
+    fn write_keyboard_mode_hw(&self, mode: &str, speed: u8, active_b: u8) -> Result<(), String> {
+        let mode_lower = mode.to_lowercase();
+        let mode_id = KEYBOARD_MODES
+            .iter()
+            .find(|(k, _)| *k == mode_lower)
+            .map(|(_, v)| *v)
+            .ok_or_else(|| format!("Unknown keyboard mode '{}'", mode))?;
         if self.demo {
             return Ok(());
         }
@@ -583,7 +606,7 @@ impl LightingController {
                 0x02,
                 mode_id,
                 b_inv,
-                self.state.anim_speed,
+                speed.clamp(1, 9),
                 0x01,
                 0x00,
             ]),
@@ -599,8 +622,18 @@ impl LightingController {
         Ok(())
     }
 
-    pub fn set_magkey_cluster(&mut self, rgb: Rgb, brightness: Option<u8>) -> Result<(), String> {
-        self.state.mag_rgb = rgb;
+    pub fn set_keyboard_mode(
+        &mut self,
+        mode: &str,
+        speed: u8,
+        brightness: Option<u8>,
+    ) -> Result<(), String> {
+        let mode_lower = mode.to_lowercase();
+        if !KEYBOARD_MODES.iter().any(|(k, _)| *k == mode_lower) {
+            return Err(format!("Unknown keyboard mode '{}'", mode));
+        }
+        self.state.kb_mode = mode_lower.clone();
+        self.state.anim_speed = speed.clamp(1, 9);
         let active_b = if let Some(b) = brightness {
             let b = b.min(10);
             self.state.keyboard_brightness = Some(b);
@@ -609,6 +642,10 @@ impl LightingController {
             self.state.device_brightness("keyboard")
         };
         self.save_state();
+        self.write_keyboard_mode_hw(&mode_lower, self.state.anim_speed, active_b)
+    }
+
+    fn write_magkey_cluster_hw(&self, rgb: Rgb, active_b: u8) -> Result<(), String> {
         if self.demo {
             return Ok(());
         }
@@ -642,12 +679,9 @@ impl LightingController {
         Ok(())
     }
 
-    pub fn set_magkey_individual(
-        &mut self,
-        wasd: [Rgb; 4],
-        brightness: Option<u8>,
-    ) -> Result<(), String> {
-        self.state.mag_rgb = wasd[0];
+    pub fn set_magkey_cluster(&mut self, rgb: Rgb, brightness: Option<u8>) -> Result<(), String> {
+        self.state.mag_rgb = rgb;
+        self.state.mag_wasd = None;
         let active_b = if let Some(b) = brightness {
             let b = b.min(10);
             self.state.keyboard_brightness = Some(b);
@@ -656,6 +690,10 @@ impl LightingController {
             self.state.device_brightness("keyboard")
         };
         self.save_state();
+        self.write_magkey_cluster_hw(rgb, active_b)
+    }
+
+    fn write_magkey_individual_hw(&self, wasd: [Rgb; 4], active_b: u8) -> Result<(), String> {
         if self.demo {
             return Ok(());
         }
@@ -676,6 +714,24 @@ impl LightingController {
             buf[slot * 4 + 3] = scale_channel(rgb[2], active_b);
         }
         Self::stream_matrix(&dev, &buf, true, active_b)
+    }
+
+    pub fn set_magkey_individual(
+        &mut self,
+        wasd: [Rgb; 4],
+        brightness: Option<u8>,
+    ) -> Result<(), String> {
+        self.state.mag_rgb = wasd[0];
+        self.state.mag_wasd = Some(wasd);
+        let active_b = if let Some(b) = brightness {
+            let b = b.min(10);
+            self.state.keyboard_brightness = Some(b);
+            b
+        } else {
+            self.state.device_brightness("keyboard")
+        };
+        self.save_state();
+        self.write_magkey_individual_hw(wasd, active_b)
     }
 
     // ------------------------------------------------------------------
@@ -705,33 +761,87 @@ impl LightingController {
         let v = val.min(10);
         self.state.set_master_brightness(v);
         self.save_state();
+        self.restore_saved()
+    }
 
-        let lb = self.state.lightbar_zones;
-        let base = self.state.base_logo_rgb;
-        let mag = self.state.mag_rgb;
-        let kb_zones = self.state.kb_zones;
-        let kb_rgb = self.state.kb_rgb;
-        let cover = self.state.cover_logo_zones;
+    pub fn set_anim_speed(&mut self, speed: u8) -> SyncReport {
+        let sp = speed.clamp(1, 9);
+        self.state.anim_speed = sp;
+        self.save_state();
 
         let mut results = HashMap::new();
-        results.insert("lightbar".into(), self.set_lightbar_7zones(lb, Some(v)));
-        results.insert("base_logo".into(), self.set_base_logo(base, Some(v)));
-        results.insert("magkey".into(), self.set_magkey_cluster(mag, Some(v)));
-        if let Some(z) = kb_zones {
-            results.insert("keyboard".into(), self.set_keyboard_zones(z, Some(v)));
-        } else {
-            results.insert("keyboard".into(), self.set_keyboard_static(kb_rgb, Some(v)));
+        if self.state.lightbar_mode != "static" {
+            let b = self.state.device_brightness("lightbar");
+            results.insert(
+                "lightbar".into(),
+                self.write_lightbar_mode_hw(&self.state.lightbar_mode, sp, b),
+            );
         }
-        results.insert(
-            "cover_logo".into(),
-            self.set_cover_logo_3zones(cover, Some(v)),
-        );
+        if self.state.cover_logo_mode != "static" {
+            let b = self.state.device_brightness("cover_logo");
+            results.insert(
+                "cover_logo".into(),
+                self.write_cover_logo_mode_hw(&self.state.cover_logo_mode, sp, b),
+            );
+        }
+        if self.state.kb_mode != "static" && self.state.kb_mode != "off" {
+            let b = self.state.device_brightness("keyboard");
+            results.insert(
+                "keyboard".into(),
+                self.write_keyboard_mode_hw(&self.state.kb_mode, sp, b),
+            );
+        }
         SyncReport { results }
     }
 
-    pub fn restore_saved(&mut self) -> SyncReport {
-        let b = self.state.brightness;
-        self.apply_brightness(b)
+    pub fn restore_saved(&self) -> SyncReport {
+        let mut results = HashMap::new();
+        let lb_b = self.state.device_brightness("lightbar");
+        let base_b = self.state.device_brightness("base_logo");
+        let cover_b = self.state.device_brightness("cover_logo");
+        let kb_b = self.state.device_brightness("keyboard");
+        let sp = self.state.anim_speed.clamp(1, 9);
+
+        let lb_res = if self.state.lightbar_mode == "static" {
+            self.write_lightbar_7zones_hw(self.state.lightbar_zones, lb_b)
+        } else {
+            self.write_lightbar_mode_hw(&self.state.lightbar_mode, sp, lb_b)
+        };
+        results.insert("lightbar".into(), lb_res);
+
+        results.insert(
+            "base_logo".into(),
+            self.write_base_logo_hw(self.state.base_logo_rgb, base_b),
+        );
+
+        let cover_res = if self.state.cover_logo_mode == "static" {
+            self.write_cover_logo_3zones_hw(self.state.cover_logo_zones, cover_b)
+        } else {
+            self.write_cover_logo_mode_hw(&self.state.cover_logo_mode, sp, cover_b)
+        };
+        results.insert("cover_logo".into(), cover_res);
+
+        let kb_res = if self.state.kb_mode == "static" {
+            if let Some(z) = self.state.kb_zones {
+                self.write_keyboard_zones_hw(z, kb_b)
+            } else {
+                self.write_keyboard_static_hw(self.state.kb_rgb, kb_b)
+            }
+        } else {
+            self.write_keyboard_mode_hw(&self.state.kb_mode, sp, kb_b)
+        };
+        results.insert("keyboard".into(), kb_res);
+
+        if self.state.kb_mode != "off" {
+            let mag_res = if let Some(wasd) = self.state.mag_wasd {
+                self.write_magkey_individual_hw(wasd, kb_b)
+            } else {
+                self.write_magkey_cluster_hw(self.state.mag_rgb, kb_b)
+            };
+            results.insert("magkey".into(), mag_res);
+        }
+
+        SyncReport { results }
     }
 
     pub fn check_hid_devices() -> (bool, bool) {
@@ -788,6 +898,48 @@ mod tests {
         );
         let bl = fs::read_to_string(dir.join("base_logo")).unwrap();
         assert_eq!(bl.trim(), "5 00aec7");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_restore_saved_respects_mode_and_per_device_brightness_without_saving() {
+        let dir = std::env::temp_dir().join("predator_rust_test_restore_ec");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("lightbar"), "").unwrap();
+        fs::write(dir.join("lightbar_mode"), "").unwrap();
+        fs::write(dir.join("base_logo"), "").unwrap();
+
+        let state_path = dir.join("settings.json");
+        let state = AppState {
+            brightness: 10,
+            lightbar_brightness: Some(4),
+            base_logo_brightness: Some(6),
+            lightbar_mode: "breathing".to_string(),
+            anim_speed: 8,
+            base_logo_rgb: [0x11, 0x22, 0x33],
+            ..Default::default()
+        };
+        state.save(&state_path).unwrap();
+        let before_json = fs::read_to_string(&state_path).unwrap();
+
+        let ctl = LightingController::with_paths(state_path.clone(), dir.clone(), false);
+        let rep = ctl.restore_saved();
+
+        assert!(rep.results.get("lightbar").unwrap().is_ok());
+        assert!(rep.results.get("base_logo").unwrap().is_ok());
+        assert_eq!(
+            fs::read_to_string(dir.join("lightbar_mode"))
+                .unwrap()
+                .trim(),
+            "1 8 4"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("base_logo")).unwrap().trim(),
+            "6 112233"
+        );
+        assert_eq!(fs::read_to_string(&state_path).unwrap(), before_json);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

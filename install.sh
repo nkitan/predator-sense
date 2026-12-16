@@ -44,8 +44,13 @@ $SUDO cp "$SCRIPT_DIR/target/release/predator-sense" /usr/local/bin/predator-sen
 $SUDO ln -sf /usr/local/bin/predator-sense /usr/local/bin/predator-lights
 $SUDO chmod +x /usr/local/bin/predator-sense
 
+if [ -d /etc/systemd/system ]; then
+    $SUDO cp "$SCRIPT_DIR/scripts/predator-sense.service" /etc/systemd/system/predator-sense.service
+    $SUDO systemctl daemon-reload 2>/dev/null || true
+fi
+
 echo
 echo "[+] Installation complete!"
 echo "    Launch TUI:     predator-sense"
 echo "    Diagnostics:    predator-sense --doctor"
-echo "    Boot restore:   sudo cp scripts/predator-sense.service /etc/systemd/system/ && sudo systemctl enable predator-sense.service"
+echo "    Boot restore:   sudo systemctl enable --now predator-sense.service"
