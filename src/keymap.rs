@@ -156,22 +156,26 @@ impl KeyCombo {
 
     /// Format as human-readable combo, e.g. `Super+Shift+F23`.
     pub fn display_string(&self) -> String {
+        self.keycap_tokens().join("+")
+    }
+
+    /// Return individual human-readable keycap labels (e.g. `["Super", "Shift", "F23"]`).
+    pub fn keycap_tokens(&self) -> Vec<String> {
         let mut parts = Vec::new();
         if self.mods.super_key {
-            parts.push("Super");
+            parts.push("Super".to_string());
         }
         if self.mods.ctrl {
-            parts.push("Ctrl");
+            parts.push("Ctrl".to_string());
         }
         if self.mods.alt {
-            parts.push("Alt");
+            parts.push("Alt".to_string());
         }
         if self.mods.shift {
-            parts.push("Shift");
+            parts.push("Shift".to_string());
         }
-        let short = key_short_name(&self.key);
-        parts.push(short);
-        parts.join("+")
+        parts.push(human_key_label(&self.key));
+        parts
     }
 
     /// Format as GNOME gsettings accelerator, e.g. `<Super><Shift>F23`.
@@ -249,6 +253,92 @@ impl KeyCombo {
 
 pub fn key_short_name(canon: &str) -> &str {
     canon.strip_prefix("KEY_").unwrap_or(canon)
+}
+
+/// Convert a canonical evdev/GNOME key name into a physical keyboard keycap label.
+pub fn human_key_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_uppercase().as_str() {
+        "KEY_PROG1" | "XF86LAUNCH1" => "PredatorSense".to_string(),
+        "KEY_PROG2" | "XF86LAUNCH2" => "Launch 2".to_string(),
+        "KEY_ASSISTANT" | "XF86ASSISTANT" => "Copilot".to_string(),
+        "KEY_CAPSLOCK" | "CAPS_LOCK" => "Caps Lock".to_string(),
+        "KEY_ESC" | "ESCAPE" => "Esc".to_string(),
+        "KEY_LEFTCTRL" | "CONTROL_L" => "Left Ctrl".to_string(),
+        "KEY_RIGHTCTRL" | "CONTROL_R" => "Right Ctrl".to_string(),
+        "KEY_LEFTALT" | "ALT_L" => "Left Alt".to_string(),
+        "KEY_RIGHTALT" | "ALT_R" => "Right Alt".to_string(),
+        "KEY_LEFTSHIFT" | "SHIFT_L" => "Left Shift".to_string(),
+        "KEY_RIGHTSHIFT" | "SHIFT_R" => "Right Shift".to_string(),
+        "KEY_LEFTMETA" | "SUPER_L" => "Left Super".to_string(),
+        "KEY_RIGHTMETA" | "SUPER_R" => "Right Super".to_string(),
+        "KEY_SPACE" | "SPACE" => "Space".to_string(),
+        "KEY_ENTER" | "RETURN" => "Enter".to_string(),
+        "KEY_BACKSPACE" | "BACKSPACE" => "Backspace".to_string(),
+        "KEY_DELETE" | "DELETE" => "Del".to_string(),
+        "KEY_INSERT" | "INSERT" => "Ins".to_string(),
+        "KEY_SYSRQ" | "PRINT" => "PrtSc".to_string(),
+        "KEY_PAGEUP" | "PAGE_UP" => "PgUp".to_string(),
+        "KEY_PAGEDOWN" | "PAGE_DOWN" => "PgDn".to_string(),
+        "KEY_COMPOSE" | "MENU" => "Menu".to_string(),
+        "KEY_VOLUMEUP" | "XF86AUDIORAISEVOLUME" => "Vol +".to_string(),
+        "KEY_VOLUMEDOWN" | "XF86AUDIOLOWERVOLUME" => "Vol -".to_string(),
+        "KEY_MUTE" | "XF86AUDIOMUTE" => "Mute".to_string(),
+        "KEY_MICMUTE" | "XF86AUDIOMICMUTE" => "Mic Mute".to_string(),
+        "KEY_PLAYPAUSE" | "XF86AUDIOPLAY" => "Play/Pause".to_string(),
+        "KEY_NEXTSONG" | "XF86AUDIONEXT" => "Next".to_string(),
+        "KEY_PREVIOUSSONG" | "XF86AUDIOPREV" => "Prev".to_string(),
+        "KEY_BRIGHTNESSUP" | "XF86MONBRIGHTNESSUP" => "Bright +".to_string(),
+        "KEY_BRIGHTNESSDOWN" | "XF86MONBRIGHTNESSDOWN" => "Bright -".to_string(),
+        "KEY_KBDILLUMTOGGLE" | "XF86KBDLIGHTONOFF" => "Kbd Light".to_string(),
+        "KEY_TOUCHPAD_TOGGLE" | "XF86TOUCHPADTOGGLE" => "Touchpad".to_string(),
+        "KEY_CALC" | "XF86CALCULATOR" => "Calc".to_string(),
+        _ => {
+            let stripped = trimmed
+                .strip_prefix("KEY_")
+                .or_else(|| trimmed.strip_prefix("XF86"))
+                .unwrap_or(trimmed);
+            if stripped.len() == 1 {
+                stripped.to_uppercase()
+            } else {
+                stripped.replace('_', " ")
+            }
+        }
+    }
+}
+
+/// Convert any GNOME (`<Control><Alt>t`) or human (`Super+Shift+F23`) binding into keycap tokens.
+pub fn format_binding_tokens(binding: &str) -> Vec<String> {
+    if let Ok(combo) = KeyCombo::parse(binding) {
+        return combo.keycap_tokens();
+    }
+    let mut tokens = Vec::new();
+    let mut rem = binding.trim().to_string();
+    while rem.starts_with('<') {
+        let Some(end) = rem.find('>') else {
+            break;
+        };
+        let mod_name = match rem[1..end].to_lowercase().as_str() {
+            "control" | "ctrl" | "primary" => "Ctrl",
+            "alt" | "mod1" => "Alt",
+            "shift" => "Shift",
+            "super" | "meta" | "mod4" => "Super",
+            other => {
+                tokens.push(other.to_string());
+                rem = rem[end + 1..].to_string();
+                continue;
+            }
+        };
+        tokens.push(mod_name.to_string());
+        rem = rem[end + 1..].to_string();
+    }
+    if !rem.trim().is_empty() {
+        tokens.push(human_key_label(rem.trim()));
+    }
+    if tokens.is_empty() {
+        tokens.push(binding.to_string());
+    }
+    tokens
 }
 
 pub fn parse_evdev_key(name: &str) -> Option<KeyCode> {
@@ -565,6 +655,18 @@ mod tests {
         assert!(h.mods.ctrl && h.mods.alt && !h.mods.shift);
         assert_eq!(h.key, "KEY_T");
         assert_eq!(h.to_gnome_accel(), "<Control><Alt>t");
+        assert_eq!(
+            format_binding_tokens("<Control><Alt>t"),
+            vec!["Ctrl", "Alt", "T"]
+        );
+        assert_eq!(
+            format_binding_tokens("KEY_PROG1"),
+            vec!["PredatorSense"]
+        );
+        assert_eq!(
+            format_binding_tokens("<Super><Shift>F23"),
+            vec!["Super", "Shift", "F23"]
+        );
     }
 
     #[test]

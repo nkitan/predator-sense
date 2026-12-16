@@ -1,7 +1,7 @@
 use crate::config::{AppState, Rgb, SWATCH_PRESETS, parse_color, rgb_to_hex};
 use crate::keymap::{
     Conflict, ConflictSeverity, CustomShortcut, KeyCombo, KeymapConfig, RemapRule, RemapTarget,
-    SystemShortcut, detect_conflicts,
+    SystemShortcut, detect_conflicts, format_binding_tokens,
 };
 use crate::lighting::{DARFON_MODES, EC_LIGHTBAR_MODES, KEYBOARD_MODES};
 use crate::remap_daemon::{is_daemon_running, spawn_capture_thread};
@@ -394,11 +394,23 @@ impl PredatorGuiApp {
     fn card_style(ui: &Ui<'_>) -> Style {
         let t = ui.theme();
         Style::column()
+            .w_fill()
             .p(16)
             .gap(12)
             .rounded(10)
             .bg(t.surface)
             .border(1.0, t.border)
+    }
+
+    fn render_keycaps(ui: &mut Ui<'_>, tokens: &[String]) {
+        ui.row().gap(4).children(|ui| {
+            for (idx, tok) in tokens.iter().enumerate() {
+                if idx > 0 {
+                    ui.text("+").muted();
+                }
+                ui.kbd(tok);
+            }
+        });
     }
 
     fn temp_color(temp: f32) -> Color {
@@ -619,60 +631,163 @@ impl PredatorGuiApp {
         let kb = self.lighting.kb_zones.unwrap_or([self.lighting.kb_rgb; 4]);
         let mag = self.lighting.mag_rgb;
 
-        ui.canvas(680, 112).paint(move |p| {
-            let (w, h) = p.size();
-            let t = p.theme();
-            // Outer chassis silhouette
-            p.rounded(Rect::new(0.0, 0.0, w, h), 8.0, t.muted);
+        ui.row().w_fill().gap(16).children(|ui| {
+            // Left: Top Deck View (Keyboard + Numpad + WASD + Touchpad + Bottom-Right Base Logo)
+            ui.column().w_fill().gap(6).children(|ui| {
+                ui.text("Top Deck · Keyboard (4Z) · MagKey WASD · Base Logo")
+                    .muted();
+                ui.canvas(420, 152).paint(move |p| {
+                    let (w, h) = p.size();
+                    let muted = p.theme().muted;
+                    let deck_bg = Color::hex(0x14171E);
+                    let key_gap = Color::hex(0x0D0F14);
 
-            // 1. Rear Lightbar (7 zones across top)
-            let lb_w = (w - 40.0) / 7.0;
-            for (i, rgb) in lb.iter().enumerate() {
-                let x = 20.0 + (i as f32) * lb_w;
-                p.rounded(
-                    Rect::new(x + 2.0, 10.0, lb_w - 4.0, 8.0),
-                    3.0,
-                    Self::rgb_color(*rgb),
-                );
-            }
+                    // Laptop deck silhouette
+                    p.rounded(Rect::new(0.0, 0.0, w, h), 8.0, deck_bg);
+                    p.rounded(Rect::new(1.0, 1.0, w - 2.0, h - 2.0), 7.0, muted);
+                    p.rounded(Rect::new(2.0, 2.0, w - 4.0, h - 4.0), 6.0, deck_bg);
 
-            // 2. Cover Logo (3 zones: Left, Crown, Right)
-            let cx = w * 0.16;
-            for (i, rgb) in cover.iter().enumerate() {
-                let x = cx + (i as f32) * 26.0;
-                p.rounded(
-                    Rect::new(x, 30.0, 22.0, 12.0),
-                    4.0,
-                    Self::rgb_color(*rgb),
-                );
-            }
+                    // Keyboard recess (top half, leaving palmrest below)
+                    let kb_x = 14.0;
+                    let kb_y = 12.0;
+                    let kb_w = w - 28.0;
+                    let kb_h = 84.0;
+                    p.rounded(
+                        Rect::new(kb_x - 2.0, kb_y - 2.0, kb_w + 4.0, kb_h + 4.0),
+                        5.0,
+                        key_gap,
+                    );
 
-            // 3. Base Logo (center pill)
-            p.rounded(
-                Rect::new(w * 0.5 - 24.0, 32.0, 48.0, 8.0),
-                4.0,
-                Self::rgb_color(base),
-            );
+                    // 4 Keyboard Zones (Zones 0..3: Left, Mid-Left, Mid-Right, Numpad)
+                    let main_w = kb_w * 0.78;
+                    let numpad_x = kb_x + main_w + 6.0;
+                    let numpad_w = kb_w - main_w - 6.0;
+                    let main_zone_w = main_w / 3.0;
 
-            // 4. Keyboard 4-Zone Deck
-            let kb_y = 54.0;
-            let kb_h = h - kb_y - 12.0;
-            let zone_w = (w - 40.0) / 4.0;
-            for (i, rgb) in kb.iter().enumerate() {
-                let x = 20.0 + (i as f32) * zone_w;
-                p.rounded(
-                    Rect::new(x + 2.0, kb_y, zone_w - 4.0, kb_h),
-                    5.0,
-                    Self::rgb_color(*rgb),
-                );
-            }
+                    for (i, rgb) in kb.iter().take(3).enumerate() {
+                        let x = kb_x + (i as f32) * main_zone_w;
+                        p.rounded(
+                            Rect::new(x + 1.0, kb_y, main_zone_w - 2.0, kb_h),
+                            3.0,
+                            Self::rgb_color(*rgb),
+                        );
+                    }
+                    // Zone 3: Numpad on the right
+                    p.rounded(
+                        Rect::new(numpad_x, kb_y, numpad_w, kb_h),
+                        3.0,
+                        Self::rgb_color(kb[3]),
+                    );
 
-            // 5. MagKey WASD Cluster highlight
-            p.rounded(
-                Rect::new(32.0, kb_y + 8.0, 42.0, kb_h - 16.0),
-                4.0,
-                Self::rgb_color(mag),
-            );
+                    // Keycap grid lines (6 rows x 15 main cols + 4 numpad cols) for realistic keyboard look
+                    let rows = 6;
+                    let row_h = kb_h / (rows as f32);
+                    for r in 1..rows {
+                        let y = kb_y + (r as f32) * row_h;
+                        p.rect(Rect::new(kb_x, y - 1.0, kb_w, 2.0), key_gap);
+                    }
+                    let main_cols = 14;
+                    let col_w = main_w / (main_cols as f32);
+                    for c in 1..main_cols {
+                        let x = kb_x + (c as f32) * col_w;
+                        p.rect(Rect::new(x - 1.0, kb_y, 2.0, kb_h - row_h), key_gap);
+                    }
+                    let num_cols = 4;
+                    let ncol_w = numpad_w / (num_cols as f32);
+                    for c in 1..num_cols {
+                        let x = numpad_x + (c as f32) * ncol_w;
+                        p.rect(Rect::new(x - 1.0, kb_y, 2.0, kb_h), key_gap);
+                    }
+
+                    // MagKey WASD cluster (W on row 2 col 2, A/S/D on row 3 cols 1.5..4.5)
+                    let mag_c = Self::rgb_color(mag);
+                    p.rounded(
+                        Rect::new(kb_x + col_w * 2.0 + 1.0, kb_y + row_h * 2.0 + 1.0, col_w - 2.0, row_h - 3.0),
+                        2.0,
+                        mag_c,
+                    );
+                    for k in 0..3 {
+                        let x = kb_x + col_w * (1.2 + k as f32) + 1.0;
+                        p.rounded(
+                            Rect::new(x, kb_y + row_h * 3.0 + 1.0, col_w - 2.0, row_h - 3.0),
+                            2.0,
+                            mag_c,
+                        );
+                    }
+
+                    // PredatorSense key indicator (top-left of numpad)
+                    p.rounded(
+                        Rect::new(numpad_x + 2.0, kb_y + 2.0, ncol_w - 4.0, row_h - 4.0),
+                        2.0,
+                        Color::hex(0x00AEC7),
+                    );
+
+                    // Centered Touchpad
+                    let tp_w = w * 0.34;
+                    let tp_h = 38.0;
+                    let tp_x = w * 0.42 - tp_w * 0.5;
+                    let tp_y = kb_y + kb_h + 10.0;
+                    p.rounded(Rect::new(tp_x, tp_y, tp_w, tp_h), 5.0, Color::hex(0x1E222D));
+
+                    // Base Logo (bottom-right palmrest, below Numpad!)
+                    let bl_x = numpad_x + numpad_w * 0.48;
+                    let bl_y = tp_y + 12.0;
+                    let bl_c = Self::rgb_color(base);
+                    p.rounded(Rect::new(bl_x - 7.0, bl_y, 4.0, 13.0), 1.5, bl_c);
+                    p.rounded(Rect::new(bl_x - 1.5, bl_y - 2.0, 4.0, 16.0), 1.5, bl_c);
+                    p.rounded(Rect::new(bl_x + 4.0, bl_y, 4.0, 13.0), 1.5, bl_c);
+                });
+            });
+
+            // Right: Rear & Display Lid View (Centered 3-Zone Cover Logo + 7-Zone Rear Lightbar)
+            ui.column().w_fill().gap(6).children(|ui| {
+                ui.text("Lid & Rear · Cover Logo (3Z) · Rear Lightbar (7Z)")
+                    .muted();
+                ui.canvas(320, 152).paint(move |p| {
+                    let (w, h) = p.size();
+                    let muted = p.theme().muted;
+                    let lid_bg = Color::hex(0x14171E);
+
+                    // Display lid outer shell
+                    p.rounded(Rect::new(0.0, 0.0, w, h - 24.0), 8.0, muted);
+                    p.rounded(Rect::new(2.0, 2.0, w - 4.0, h - 28.0), 6.0, lid_bg);
+
+                    // Centered 3-Zone Predator Cover Logo (Left Wing, Crown, Right Wing)
+                    let cx = w * 0.5;
+                    let cy = (h - 24.0) * 0.44;
+                    // Left Wing
+                    p.rounded(
+                        Rect::new(cx - 22.0, cy - 18.0, 10.0, 32.0),
+                        3.0,
+                        Self::rgb_color(cover[0]),
+                    );
+                    // Crown (center)
+                    p.rounded(
+                        Rect::new(cx - 6.0, cy - 24.0, 12.0, 42.0),
+                        3.0,
+                        Self::rgb_color(cover[1]),
+                    );
+                    // Right Wing
+                    p.rounded(
+                        Rect::new(cx + 12.0, cy - 18.0, 10.0, 32.0),
+                        3.0,
+                        Self::rgb_color(cover[2]),
+                    );
+
+                    // Rear Exhaust Shelf + 7-Zone Lightbar
+                    p.rounded(Rect::new(0.0, h - 20.0, w, 20.0), 5.0, Color::hex(0x1B1F29));
+                    let lb_pad = 12.0;
+                    let lb_w = (w - lb_pad * 2.0) / 7.0;
+                    for (i, rgb) in lb.iter().enumerate() {
+                        let x = lb_pad + (i as f32) * lb_w;
+                        p.rounded(
+                            Rect::new(x + 1.5, h - 14.0, lb_w - 3.0, 8.0),
+                            3.0,
+                            Self::rgb_color(*rgb),
+                        );
+                    }
+                });
+            });
         });
     }
 
@@ -704,7 +819,7 @@ impl PredatorGuiApp {
                         ui.column().w_fill().gap(4).children(|ui| {
                             ui.text(format_args!("Brightness: {}/10", self.brightness))
                                 .muted();
-                            if ui.slider(&mut self.brightness, 0..=10).changed() {
+                            if ui.slider(&mut self.brightness, 0..=10).w_fill().changed() {
                                 let _ = self
                                     .worker
                                     .tx
@@ -714,7 +829,7 @@ impl PredatorGuiApp {
                         ui.column().w_fill().gap(4).children(|ui| {
                             ui.text(format_args!("Animation Speed: {}/9", self.anim_speed))
                                 .muted();
-                            if ui.slider(&mut self.anim_speed, 1..=9).changed() {
+                            if ui.slider(&mut self.anim_speed, 1..=9).w_fill().changed() {
                                 let _ = self
                                     .worker
                                     .tx
@@ -803,7 +918,7 @@ impl PredatorGuiApp {
                                 .map(|&(m, _)| (m.to_string(), m))
                                 .collect();
                             let mut kb_m = self.lighting.kb_mode.clone();
-                            if ui.select(&mut kb_m, &kb_opts).changed() {
+                            if ui.select(&mut kb_m, &kb_opts).w_fill().changed() {
                                 let _ = self.worker.tx.send(WorkerCommand::SetKeyboardMode {
                                     mode: kb_m,
                                     speed: self.anim_speed,
@@ -818,7 +933,7 @@ impl PredatorGuiApp {
                                 .map(|&(m, _)| (m.to_string(), m))
                                 .collect();
                             let mut lb_m = self.lighting.lightbar_mode.clone();
-                            if ui.select(&mut lb_m, &lb_opts).changed() {
+                            if ui.select(&mut lb_m, &lb_opts).w_fill().changed() {
                                 let _ = self.worker.tx.send(WorkerCommand::SetLightbarMode {
                                     mode: lb_m,
                                     speed: self.anim_speed,
@@ -833,7 +948,7 @@ impl PredatorGuiApp {
                                 .map(|&(m, _)| (m.to_string(), m))
                                 .collect();
                             let mut cl_m = self.lighting.cover_logo_mode.clone();
-                            if ui.select(&mut cl_m, &cl_opts).changed() {
+                            if ui.select(&mut cl_m, &cl_opts).w_fill().changed() {
                                 let _ = self.worker.tx.send(WorkerCommand::SetCoverLogoMode {
                                     mode: cl_m,
                                     speed: self.anim_speed,
@@ -975,9 +1090,16 @@ impl PredatorGuiApp {
                                 if ui.switch(&mut en, "").changed() {
                                     toggle_idx = Some(idx);
                                 }
-                                ui.kbd(rule.source.display_string());
+                                Self::render_keycaps(ui, &rule.source.keycap_tokens());
                                 ui.text("→").muted();
-                                ui.badge(rule.target.display_string());
+                                match &rule.target {
+                                    RemapTarget::KeyCombo { combo } => {
+                                        Self::render_keycaps(ui, &combo.keycap_tokens());
+                                    }
+                                    other => {
+                                        ui.badge(other.display_string());
+                                    }
+                                }
                                 ui.text(&rule.name).muted();
                                 ui.spacer();
                                 if ui
@@ -1045,7 +1167,7 @@ impl PredatorGuiApp {
                 ui.key(cs.id.as_str(), |ui| {
                     ui.container(card).children(|ui| {
                         ui.row().w_fill().gap(10).children(|ui| {
-                            ui.kbd(&cs.binding);
+                            Self::render_keycaps(ui, &format_binding_tokens(&cs.binding));
                             ui.text(&cs.name);
                             ui.text(&cs.command).muted();
                             ui.spacer();
@@ -1100,7 +1222,7 @@ impl PredatorGuiApp {
                     }
                     ui.key(idx, |ui| {
                         ui.row().w_fill().p(6).gap(10).children(|ui| {
-                            ui.kbd(&sc.binding);
+                            Self::render_keycaps(ui, &format_binding_tokens(&sc.binding));
                             ui.text(&sc.name);
                             ui.spacer();
                             ui.text(&sc.source).muted();
@@ -1244,7 +1366,7 @@ impl App for PredatorGuiApp {
             // Left Sidebar
             ui.container(
                 Style::column()
-                    .w(232)
+                    .w(248)
                     .h_fill()
                     .p(16)
                     .gap(6)

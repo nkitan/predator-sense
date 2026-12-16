@@ -568,8 +568,16 @@ pub fn detect_keys_cli() -> Result<(), String> {
 }
 
 pub fn is_daemon_running() -> bool {
+    let sys_active = Command::new("systemctl")
+        .args(["is-active", "--quiet", "predator-remap.service"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if sys_active {
+        return true;
+    }
     Command::new("pgrep")
-        .args(["-f", "predator-sense.*--daemon"])
+        .args(["-f", "predator-(sense|remap).*--daemon"])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
