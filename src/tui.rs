@@ -1,6 +1,11 @@
 use crate::config::{AppState, Rgb, SWATCH_PRESETS, parse_color, rgb_to_hex};
+use crate::keymap::{
+    Conflict, ConflictSeverity, KeyCombo, KeymapConfig, RemapRule, RemapTarget, detect_conflicts,
+};
 use crate::lighting::{DARFON_MODES, EC_LIGHTBAR_MODES};
+use crate::remap_daemon::is_daemon_running;
 use crate::sense::{CheckStatus, DoctorCheck, SYSTEM_TOGGLES, THERMAL_PROFILES, Telemetry};
+use crate::shortcuts::list_system_shortcuts;
 use crate::worker::{WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
@@ -103,6 +108,12 @@ struct UiApp {
     cpu_fan_pct: u8,
     gpu_fan_pct: u8,
     show_doctor: bool,
+    show_keymaps: bool,
+    keymap_cfg: KeymapConfig,
+    keymap_path: PathBuf,
+    keymap_conflicts: Vec<Conflict>,
+    keymap_idx: usize,
+    daemon_running: bool,
     hex_modal: Option<String>,
     toast: String,
     toast_error: bool,
@@ -150,6 +161,12 @@ impl UiApp {
             cpu_fan_pct: 50,
             gpu_fan_pct: 50,
             show_doctor: false,
+            show_keymaps: false,
+            keymap_cfg: KeymapConfig::default(),
+            keymap_path: KeymapConfig::default_path(),
+            keymap_conflicts: Vec::new(),
+            keymap_idx: 0,
+            daemon_running: false,
             hex_modal: None,
             toast: if demo {
                 "Demo mode · simulated PH16-72".into()
@@ -389,6 +406,8 @@ impl UiApp {
 
         if self.show_doctor {
             self.render_doctor_modal(f, full);
+        } else if self.show_keymaps {
+            self.render_keymaps_modal(f, full);
         } else if let Some(ref buf) = self.hex_modal {
             self.render_hex_modal(f, full, buf);
         }
@@ -808,6 +827,8 @@ impl UiApp {
             Span::styled(" wallpaper  ", Style::default().fg(MUTED)),
             Span::styled("d", Style::default().fg(INK_SOFT)),
             Span::styled(" doctor  ", Style::default().fg(MUTED)),
+            Span::styled("m", Style::default().fg(INK_SOFT)),
+            Span::styled(" keymaps  ", Style::default().fg(MUTED)),
             Span::styled("q", Style::default().fg(INK_SOFT)),
             Span::styled(" quit", Style::default().fg(MUTED)),
         ]);
@@ -919,6 +940,89 @@ impl UiApp {
                 .title_style(Style::default().fg(INK).add_modifier(Modifier::BOLD))
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(ACCENT))
+                .style(Style::default().bg(SURFACE)),
+        );
+        f.render_widget(modal, popup);
+    }
+
+    fn refresh_keymaps_state(&mut self) {
+        self.keymap_cfg = KeymapConfig::load(&self.keymap_path);
+        let sys = list_system_shortcuts();
+        self.keymap_conflicts = detect_conflicts(&self.keymap_cfg, &sys);
+        self.daemon_running = is_daemon_running();
+        if self.keymap_idx >= self.keymap_cfg.remaps.len() {
+            self.keymap_idx = self.keymap_cfg.remaps.len().saturating_sub(1);
+        }
+    }
+
+    fn render_keymaps_modal(&self, f: &mut Frame, area: Rect) {
+        let popup = centered_rect(76, 68, area);
+        f.render_widget(Clear, popup);
+
+        let svc_tag = if self.daemon_running {
+            Span::styled("● Service Running", Style::default().fg(OK))
+        } else {
+            Span::styled("○ Service Stopped", Style::default().fg(WARN))
+        };
+
+        let mut lines = vec![
+            Line::from(""),
+            Line::from(vec![
+                Span::styled("  Remap Daemon   ", Style::default().fg(MUTED)),
+                svc_tag,
+                Span::styled(
+                    format!("   ({} rules, {} conflicts)", self.keymap_cfg.remaps.len(), self.keymap_conflicts.len()),
+                    Style::default().fg(MUTED),
+                ),
+            ]),
+            Line::from(""),
+        ];
+
+        for (i, rule) in self.keymap_cfg.remaps.iter().enumerate() {
+            let marker = if i == self.keymap_idx { "▸ " } else { "  " };
+            let state = if rule.enabled { "[ON] " } else { "[OFF]" };
+            let state_col = if rule.enabled { OK } else { MUTED };
+            lines.push(Line::from(vec![
+                Span::styled(format!("  {marker}"), Style::default().fg(ACCENT)),
+                Span::styled(state, Style::default().fg(state_col)),
+                Span::styled(
+                    format!(" {:<18} → ", rule.source.display_string()),
+                    Style::default().fg(INK),
+                ),
+                Span::styled(rule.target.display_string(), Style::default().fg(ACCENT)),
+            ]));
+        }
+
+        if !self.keymap_conflicts.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "  Conflicts:",
+                Style::default().fg(HOT).add_modifier(Modifier::BOLD),
+            )));
+            for c in self.keymap_conflicts.iter().take(4) {
+                let col = match c.severity {
+                    ConflictSeverity::Error => HOT,
+                    ConflictSeverity::Warning => WARN,
+                };
+                lines.push(Line::from(Span::styled(
+                    format!("   • {}", c.summary),
+                    Style::default().fg(col),
+                )));
+            }
+        }
+
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "  ↑↓ select  ·  Space toggle  ·  c add Copilot preset  ·  g open CPUI GUI  ·  Esc/m close",
+            Style::default().fg(MUTED),
+        )));
+
+        let modal = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+            Block::default()
+                .title(" Key Remaps & Shortcuts ")
+                .title_style(Style::default().fg(INK).add_modifier(Modifier::BOLD))
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(HAIRLINE))
                 .style(Style::default().bg(SURFACE)),
         );
         f.render_widget(modal, popup);
@@ -1090,6 +1194,64 @@ fn run_loop(
                 continue;
             }
 
+            if app.show_keymaps {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('m') | KeyCode::Char('q') => {
+                        app.show_keymaps = false;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        app.keymap_idx = app.keymap_idx.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if !app.keymap_cfg.remaps.is_empty() {
+                            app.keymap_idx =
+                                (app.keymap_idx + 1).min(app.keymap_cfg.remaps.len() - 1);
+                        }
+                    }
+                    KeyCode::Char(' ') | KeyCode::Enter => {
+                        if let Some(rule) = app.keymap_cfg.remaps.get_mut(app.keymap_idx) {
+                            rule.enabled = !rule.enabled;
+                            if !app.demo {
+                                let _ = app.keymap_cfg.save(&app.keymap_path);
+                            }
+                            app.refresh_keymaps_state();
+                        }
+                    }
+                    KeyCode::Char('c') => {
+                        let id = format!("copilot-{}", app.keymap_cfg.remaps.len() + 1);
+                        app.keymap_cfg.remaps.push(RemapRule {
+                            id,
+                            name: "Copilot Key → Ctrl+Space".to_string(),
+                            enabled: true,
+                            source: KeyCombo::copilot_chord(),
+                            target: RemapTarget::KeyCombo {
+                                combo: KeyCombo::parse("Ctrl+Space").unwrap(),
+                            },
+                        });
+                        if !app.demo {
+                            let _ = app.keymap_cfg.save(&app.keymap_path);
+                        }
+                        app.refresh_keymaps_state();
+                        app.toast = "Added Copilot (Super+Shift+F23) → Ctrl+Space".into();
+                        app.toast_error = false;
+                    }
+                    KeyCode::Char('g') => {
+                        if let Ok(exe) = std::env::current_exe() {
+                            let _ = std::process::Command::new(exe)
+                                .arg("--gui")
+                                .stdin(std::process::Stdio::null())
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null())
+                                .spawn();
+                            app.toast = "Launched PredatorSense CPUI GUI".into();
+                            app.toast_error = false;
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+
             match key.code {
                 KeyCode::Char('q') => return Ok(()),
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -1103,6 +1265,10 @@ fn run_loop(
                 KeyCode::Char('d') => {
                     app.show_doctor = true;
                     let _ = app.worker.tx.send(WorkerCommand::RunDoctor);
+                }
+                KeyCode::Char('m') => {
+                    app.refresh_keymaps_state();
+                    app.show_keymaps = true;
                 }
                 KeyCode::Char('w') => {
                     let _ = app.worker.tx.send(WorkerCommand::SyncWallpaper(None));

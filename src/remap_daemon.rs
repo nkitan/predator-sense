@@ -569,7 +569,7 @@ pub fn detect_keys_cli() -> Result<(), String> {
 
 pub fn is_daemon_running() -> bool {
     Command::new("pgrep")
-        .args(["-f", "predator-remap.*--daemon"])
+        .args(["-f", "predator-sense.*--daemon"])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
@@ -586,7 +586,7 @@ mod tests {
 
         let press = engine.process_key(KeyCode::KEY_PROG1, 1);
         assert!(press.events.is_empty());
-        assert_eq!(press.launch_commands, vec!["predator-remap --gui"]);
+        assert_eq!(press.launch_commands, vec!["predator-sense --gui"]);
 
         let release = engine.process_key(KeyCode::KEY_PROG1, 0);
         assert!(release.events.is_empty());

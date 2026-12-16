@@ -4,16 +4,15 @@
 
 ```text
 src/
-├── main.rs        # Clap CLI entrypoint, --tui / --demo / --doctor / --status / --restore
-├── tui.rs         # Arch-Sense Layout C Ratatui TUI (sensor cards, chassis map, unified controls, modals)
+├── main.rs        # Clap CLI entrypoint (--tui / --gui / --daemon / --demo / --doctor / --status / --restore)
+├── tui.rs         # Arch-Sense Layout C Ratatui TUI (thermals, lighting, keymaps modal, diagnostics)
 ├── worker.rs      # Background mpsc worker thread for non-blocking HID, sysfs, and telemetry I/O
 ├── lighting.rs    # Sunrex USB HID, Darfon USB HID, and EC sysfs lighting controller
 ├── sense.rs       # Linuwu-Sense (acer-wmi) profiles, fan control, toggles, telemetry, and Doctor checks
 ├── wallpaper.rs   # Desktop wallpaper detection (GNOME/swww/hyprpaper/pywal) & native image quantization
 ├── config.rs      # Persistent XDG JSON state (~/.config/predator-lights/settings.json) & color parsing
-├── remap_main.rs  # `predator-remap` CLI entrypoint (--gui / --daemon / --detect-key / --conflicts)
-├── remap_gui.rs   # Ultra-lightweight CPU-rendered CPUI GUI for key remapping, shortcuts & conflicts
-├── remap_daemon.rs# Pure-Rust evdev + uinput key/chord remapping engine (PredatorSense, Copilot, etc.)
+├── remap_gui.rs   # Unified CPU-rendered CPUI GUI (PredatorSense + Key Remaps, Shortcuts, Conflicts, Service)
+├── remap_daemon.rs# Pure-Rust evdev + uinput key/chord remapping daemon (PredatorSense, Copilot, etc.)
 ├── shortcuts.rs   # System keyboard shortcuts hook (GNOME gsettings custom-keybindings & scanner)
 └── keymap.rs      # Persistent keymap/shortcut config (~/.config/predator-lights/keymaps.json) & conflict checker
 
@@ -25,7 +24,7 @@ kernel/
 scripts/
 ├── install-module.sh      # DKMS build/install + unified udev rules for HID, EC lighting, acer-wmi, and uinput
 ├── predator-sense.service # Optional systemd oneshot unit running `predator-sense --restore` on boot
-└── predator-remap.service # Optional systemd daemon unit running `predator-remap --daemon` on boot
+└── predator-remap.service # Optional systemd daemon unit running `predator-sense --daemon` on boot
 ```
 
 ## Hardware Interfaces

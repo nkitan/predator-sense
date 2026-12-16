@@ -4,7 +4,7 @@ After=multi-user.target systemd-udev-settle.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/predator-remap --daemon
+ExecStart=/usr/local/bin/predator-sense --daemon
 Restart=on-failure
 RestartSec=2
 

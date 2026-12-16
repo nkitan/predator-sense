@@ -9,10 +9,6 @@ license = "MIT"
 name = "predator-sense"
 path = "src/main.rs"
 
-[[bin]]
-name = "predator-remap"
-path = "src/remap_main.rs"
-
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 cpui = "0.3"

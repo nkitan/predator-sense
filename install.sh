@@ -37,13 +37,13 @@ fi
 echo "[*] Building native Rust release binary..."
 "$CARGO_BIN" build --release --manifest-path "$SCRIPT_DIR/Cargo.toml"
 
-# Remove any stale user-local Python wrapper that could shadow /usr/local/bin
+# Remove any stale user-local Python wrapper or legacy separate remapper binary
 rm -f "$HOME/.local/bin/predator-lights"
+$SUDO rm -f /usr/local/bin/predator-remap
 
 $SUDO cp "$SCRIPT_DIR/target/release/predator-sense" /usr/local/bin/predator-sense
-$SUDO cp "$SCRIPT_DIR/target/release/predator-remap" /usr/local/bin/predator-remap
 $SUDO ln -sf /usr/local/bin/predator-sense /usr/local/bin/predator-lights
-$SUDO chmod +x /usr/local/bin/predator-sense /usr/local/bin/predator-remap
+$SUDO chmod +x /usr/local/bin/predator-sense
 
 if [ -d /etc/systemd/system ]; then
     $SUDO cp "$SCRIPT_DIR/scripts/predator-sense.service" /etc/systemd/system/predator-sense.service
@@ -54,7 +54,7 @@ fi
 echo
 echo "[+] Installation complete!"
 echo "    Launch TUI:     predator-sense"
-echo "    Key Remapper:   predator-remap (or predator-sense --remap-gui)"
+echo "    Launch CPUI:    predator-sense --gui"
 echo "    Diagnostics:    predator-sense --doctor"
 echo "    Boot restore:   sudo systemctl enable --now predator-sense.service"
 echo "    Remap daemon:   sudo systemctl enable --now predator-remap.service"

@@ -348,7 +348,7 @@ impl Default for KeymapConfig {
                 target: RemapTarget::OpenPredatorSense,
             }],
             custom_shortcuts: Vec::new(),
-            predator_sense_command: "predator-remap --gui".to_string(),
+            predator_sense_command: "predator-sense --gui".to_string(),
         }
     }
 }

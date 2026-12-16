@@ -1,12 +1,17 @@
 mod config;
+mod keymap;
 mod lighting;
+mod remap_daemon;
+mod remap_gui;
 mod sense;
+mod shortcuts;
 mod tui;
 mod wallpaper;
 mod worker;
 
 use clap::Parser;
 use config::{AppState, parse_color};
+use keymap::{ConflictSeverity, KeymapConfig, detect_conflicts};
 use lighting::LightingController;
 use sense::{CheckStatus, SenseController, is_persistent_toggle, normalize_thermal_profile};
 use std::path::PathBuf;
@@ -18,9 +23,33 @@ use std::path::PathBuf;
     about = "Native Rust PredatorSense & Pulsar RGB Control Center for Acer Predator Helios 16 (PH16-72)"
 )]
 struct Cli {
-    /// Launch the lightweight CPUI Key Remapper & Shortcut Manager GUI
+    /// Launch the native CPU-rendered CPUI GUI (PredatorSense + Key Remapper)
+    #[arg(long, alias = "remap-gui")]
+    gui: bool,
+
+    /// Run the evdev + uinput key remapping daemon service
     #[arg(long)]
-    remap_gui: bool,
+    daemon: bool,
+
+    /// Listen to keyboard events and print evdev keycodes & chords
+    #[arg(long)]
+    detect_key: bool,
+
+    /// List all detected system keyboard shortcuts
+    #[arg(long)]
+    list_shortcuts: bool,
+
+    /// Scan key remaps and system shortcuts for conflicts
+    #[arg(long)]
+    conflicts: bool,
+
+    /// Sync managed custom shortcuts into GNOME system keyboard shortcuts
+    #[arg(long)]
+    sync_shortcuts: bool,
+
+    /// Path to keymaps.json (defaults to ~/.config/predator-lights/keymaps.json)
+    #[arg(long)]
+    keymaps: Option<PathBuf>,
 
     /// Launch full-screen Arch-Sense style Ratatui TUI (default when no flags given)
     #[arg(long)]
@@ -258,7 +287,12 @@ fn run() -> Result<(), String> {
     let cli = Cli::parse();
 
     let has_cli_action = cli.doctor
-        || cli.remap_gui
+        || cli.gui
+        || cli.daemon
+        || cli.detect_key
+        || cli.list_shortcuts
+        || cli.conflicts
+        || cli.sync_shortcuts
         || cli.status
         || cli.restore
         || cli.save
@@ -285,23 +319,60 @@ fn run() -> Result<(), String> {
         || cli.kb_mode.is_some()
         || cli.brightness.is_some();
 
-    if cli.remap_gui {
-        let exe = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("predator-remap")))
-            .filter(|p| p.exists())
-            .unwrap_or_else(|| PathBuf::from("predator-remap"));
-        let status = std::process::Command::new(&exe)
-            .arg("--gui")
-            .status()
-            .map_err(|e| format!("Failed launching {}: {}", exe.display(), e))?;
-        if !status.success() {
-            return Err("predator-remap exited with non-zero status".to_string());
-        }
-        return Ok(());
+    let keymaps_path = cli.keymaps.clone().unwrap_or_else(KeymapConfig::default_path);
+
+    if cli.gui {
+        return remap_gui::run_gui(cli.demo, cli.config, keymaps_path);
     }
 
-    if cli.tui || cli.demo || !has_cli_action {
+    if cli.detect_key {
+        return remap_daemon::detect_keys_cli();
+    }
+
+    if cli.daemon {
+        return remap_daemon::run_daemon(keymaps_path);
+    }
+
+    if cli.list_shortcuts {
+        let sys = shortcuts::list_system_shortcuts();
+        println!("=== System Keyboard Shortcuts ({}) ===", sys.len());
+        for sc in sys {
+            println!("  {:<24} {:<30} ({})", sc.binding, sc.name, sc.source);
+        }
+    }
+
+    if cli.sync_shortcuts {
+        let cfg = KeymapConfig::load(&keymaps_path);
+        let n = shortcuts::sync_custom_shortcuts_to_gnome(&cfg.custom_shortcuts)?;
+        println!("[+] Synced {n} custom shortcut(s) into GNOME keyboard settings.");
+    }
+
+    if cli.conflicts {
+        let cfg = KeymapConfig::load(&keymaps_path);
+        let sys = shortcuts::list_system_shortcuts();
+        let conflicts = detect_conflicts(&cfg, &sys);
+        if conflicts.is_empty() {
+            println!("[+] No conflicts detected.");
+        } else {
+            let mut has_err = false;
+            for c in &conflicts {
+                let tag = match c.severity {
+                    ConflictSeverity::Error => {
+                        has_err = true;
+                        "ERROR"
+                    }
+                    ConflictSeverity::Warning => "WARN",
+                };
+                println!("  [{tag}] {}: {}", c.binding, c.summary);
+                println!("         Fix: {}", c.suggestion);
+            }
+            if has_err {
+                return Err(format!("Found {} conflict(s)", conflicts.len()));
+            }
+        }
+    }
+
+    if cli.tui || (cli.demo && !cli.gui) || !has_cli_action {
         return tui::run_tui(cli.demo, cli.config);
     }
 
