@@ -1,4 +1,4 @@
-use crate::config::{AppState, SWATCH_PRESETS, parse_color, rgb_to_hex};
+use crate::config::{AppState, Rgb, SWATCH_PRESETS, parse_color, rgb_to_hex};
 use crate::keymap::{
     Conflict, ConflictSeverity, CustomShortcut, KeyCombo, KeymapConfig, RemapRule, RemapTarget,
     SystemShortcut, detect_conflicts,
@@ -10,7 +10,7 @@ use crate::shortcuts::{
     is_gnome_available, list_system_shortcuts, sync_custom_shortcuts_to_gnome,
 };
 use crate::worker::{WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker};
-use cpui::{App, BaseColor, Color, Options, Rect, Style, Theme, Ui, Waker};
+use cpui::{App, BaseColor, Color, IconName, Options, Rect, Style, Theme, Ui, Waker};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Receiver;
@@ -57,7 +57,6 @@ pub struct PredatorGuiApp {
     worker: WorkerHandle,
     telemetry: Telemetry,
     lighting: AppState,
-    // Sense controls local state
     selected_target: String,
     custom_hex: String,
     brightness: u8,
@@ -65,7 +64,6 @@ pub struct PredatorGuiApp {
     fan_mode: FanMode,
     cpu_fan_pct: u8,
     gpu_fan_pct: u8,
-    // Remapper state
     keymaps_path: PathBuf,
     config: KeymapConfig,
     system_shortcuts: Vec<SystemShortcut>,
@@ -73,18 +71,15 @@ pub struct PredatorGuiApp {
     tab: GuiTab,
     status_msg: String,
     status_is_err: bool,
-    // Add-remap form
     new_name: String,
     new_source: String,
     new_target_kind: TargetKind,
     new_target_val: String,
     capture_rx: Option<Receiver<Result<KeyCombo, String>>>,
-    // Add-shortcut form
     sc_name: String,
     sc_binding: String,
     sc_command: String,
     sc_filter: String,
-    // Service status
     daemon_running: bool,
     gnome_available: bool,
 }
@@ -123,7 +118,7 @@ impl PredatorGuiApp {
             status_msg: if demo {
                 "Demo mode · simulated PH16-72".to_string()
             } else {
-                "Ready".to_string()
+                "All systems nominal".to_string()
             },
             status_is_err: false,
             new_name: String::new(),
@@ -201,7 +196,7 @@ impl PredatorGuiApp {
             }
         });
         self.capture_rx = Some(fwd_rx);
-        self.status_msg = "Press any key or chord on your keyboard (10s timeout)...".to_string();
+        self.status_msg = "Listening for key or chord (10s timeout)...".to_string();
         self.status_is_err = false;
     }
 
@@ -214,7 +209,7 @@ impl PredatorGuiApp {
             match res {
                 Ok(combo) => {
                     self.new_source = combo.display_string();
-                    self.status_msg = format!("Captured key: {}", self.new_source);
+                    self.status_msg = format!("Captured: {}", self.new_source);
                     self.status_is_err = false;
                 }
                 Err(e) => {
@@ -392,11 +387,15 @@ impl PredatorGuiApp {
         self.sc_name.clear();
     }
 
+    fn rgb_color(rgb: Rgb) -> Color {
+        Color::hex(((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | (rgb[2] as u32))
+    }
+
     fn card_style(ui: &Ui<'_>) -> Style {
         let t = ui.theme();
         Style::column()
             .p(16)
-            .gap(10)
+            .gap(12)
             .rounded(10)
             .bg(t.surface)
             .border(1.0, t.border)
@@ -443,13 +442,13 @@ impl PredatorGuiApp {
 
         ui.scroll().h_fill().w_fill().children(|ui| {
             ui.column().w_fill().gap(16).children(|ui| {
-                // 4-Card Telemetry Grid
+                // 4-Card Telemetry KPI Grid
                 ui.row().w_fill().gap(12).children(|ui| {
                     let cpu_t = self.telemetry.cpu_temp_c.unwrap_or(0.0);
                     let cpu_u = self.telemetry.cpu_usage_pct.unwrap_or(0.0);
                     self.render_kpi_card(
                         ui,
-                        "CPU",
+                        "CPU THERMALS",
                         self.telemetry
                             .cpu_temp_c
                             .map(|t| format!("{t:.0}°C"))
@@ -463,7 +462,7 @@ impl PredatorGuiApp {
                     let gpu_u = self.telemetry.gpu_util_pct.unwrap_or(0.0);
                     self.render_kpi_card(
                         ui,
-                        "GPU",
+                        "GPU THERMALS",
                         self.telemetry
                             .gpu_temp_c
                             .map(|t| format!("{t:.0}°C"))
@@ -477,7 +476,7 @@ impl PredatorGuiApp {
                     let g_rpm = self.telemetry.gpu_fan_rpm.unwrap_or(0);
                     self.render_kpi_card(
                         ui,
-                        "COOLING",
+                        "COOLING FANS",
                         format!("{c_rpm} RPM"),
                         format!("GPU {g_rpm} RPM"),
                         (c_rpm.max(g_rpm) as f32) / 6000.0,
@@ -493,7 +492,7 @@ impl PredatorGuiApp {
                         .to_string();
                     self.render_kpi_card(
                         ui,
-                        "BATTERY",
+                        "POWER",
                         self.telemetry
                             .battery_pct
                             .map(|b| format!("{b}%"))
@@ -507,7 +506,7 @@ impl PredatorGuiApp {
                 // Thermal Profile Segmented Control
                 ui.container(card).children(|ui| {
                     ui.row().w_fill().gap(8).children(|ui| {
-                        ui.text("Thermal Profile");
+                        ui.text("Performance Profile");
                         ui.spacer();
                         let cur = self
                             .telemetry
@@ -517,6 +516,8 @@ impl PredatorGuiApp {
                             .to_uppercase();
                         ui.badge(cur);
                     });
+                    ui.text("Controls ACPI power limits, CPU/GPU boost headroom, and acoustic targets.")
+                        .muted();
                     let mut selected_prof = self
                         .telemetry
                         .profile
@@ -611,14 +612,94 @@ impl PredatorGuiApp {
         });
     }
 
+    fn render_chassis_preview(&self, ui: &mut Ui<'_>) {
+        let lb = self.lighting.lightbar_zones;
+        let cover = self.lighting.cover_logo_zones;
+        let base = self.lighting.base_logo_rgb;
+        let kb = self.lighting.kb_zones.unwrap_or([self.lighting.kb_rgb; 4]);
+        let mag = self.lighting.mag_rgb;
+
+        ui.canvas(680, 112).paint(move |p| {
+            let (w, h) = p.size();
+            let t = p.theme();
+            // Outer chassis silhouette
+            p.rounded(Rect::new(0.0, 0.0, w, h), 8.0, t.muted);
+
+            // 1. Rear Lightbar (7 zones across top)
+            let lb_w = (w - 40.0) / 7.0;
+            for (i, rgb) in lb.iter().enumerate() {
+                let x = 20.0 + (i as f32) * lb_w;
+                p.rounded(
+                    Rect::new(x + 2.0, 10.0, lb_w - 4.0, 8.0),
+                    3.0,
+                    Self::rgb_color(*rgb),
+                );
+            }
+
+            // 2. Cover Logo (3 zones: Left, Crown, Right)
+            let cx = w * 0.16;
+            for (i, rgb) in cover.iter().enumerate() {
+                let x = cx + (i as f32) * 26.0;
+                p.rounded(
+                    Rect::new(x, 30.0, 22.0, 12.0),
+                    4.0,
+                    Self::rgb_color(*rgb),
+                );
+            }
+
+            // 3. Base Logo (center pill)
+            p.rounded(
+                Rect::new(w * 0.5 - 24.0, 32.0, 48.0, 8.0),
+                4.0,
+                Self::rgb_color(base),
+            );
+
+            // 4. Keyboard 4-Zone Deck
+            let kb_y = 54.0;
+            let kb_h = h - kb_y - 12.0;
+            let zone_w = (w - 40.0) / 4.0;
+            for (i, rgb) in kb.iter().enumerate() {
+                let x = 20.0 + (i as f32) * zone_w;
+                p.rounded(
+                    Rect::new(x + 2.0, kb_y, zone_w - 4.0, kb_h),
+                    5.0,
+                    Self::rgb_color(*rgb),
+                );
+            }
+
+            // 5. MagKey WASD Cluster highlight
+            p.rounded(
+                Rect::new(32.0, kb_y + 8.0, 42.0, kb_h - 16.0),
+                4.0,
+                Self::rgb_color(mag),
+            );
+        });
+    }
+
     fn render_lighting_tab(&mut self, ui: &mut Ui<'_>) {
         let card = Self::card_style(ui);
 
         ui.scroll().h_fill().w_fill().children(|ui| {
             ui.column().w_fill().gap(16).children(|ui| {
+                // Hardware Lighting Schematic Card
+                ui.container(card).children(|ui| {
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        ui.text("PH16-72 Chassis & Keyboard Map");
+                        ui.spacer();
+                        if ui
+                            .button("Sync Wallpaper")
+                            .icon(IconName::Palette)
+                            .clicked()
+                        {
+                            let _ = self.worker.tx.send(WorkerCommand::SyncWallpaper(None));
+                        }
+                    });
+                    self.render_chassis_preview(ui);
+                });
+
                 // Brightness & Speed Card
                 ui.container(card).children(|ui| {
-                    ui.text("Global Intensity & Animation Speed");
+                    ui.text("Global Intensity & Effect Speed");
                     ui.row().w_fill().gap(16).children(|ui| {
                         ui.column().w_fill().gap(4).children(|ui| {
                             ui.text(format_args!("Brightness: {}/10", self.brightness))
@@ -631,7 +712,7 @@ impl PredatorGuiApp {
                             }
                         });
                         ui.column().w_fill().gap(4).children(|ui| {
-                            ui.text(format_args!("Effect Speed: {}/9", self.anim_speed))
+                            ui.text(format_args!("Animation Speed: {}/9", self.anim_speed))
                                 .muted();
                             if ui.slider(&mut self.anim_speed, 1..=9).changed() {
                                 let _ = self
@@ -645,14 +726,7 @@ impl PredatorGuiApp {
 
                 // Color & Zone Studio
                 ui.container(card).children(|ui| {
-                    ui.row().w_fill().gap(8).children(|ui| {
-                        ui.text("Zone Color Studio");
-                        ui.spacer();
-                        if ui.button("Sync Wallpaper").clicked() {
-                            let _ = self.worker.tx.send(WorkerCommand::SyncWallpaper(None));
-                        }
-                    });
-
+                    ui.text("Zone Color Studio");
                     ui.row().w_fill().gap(10).children(|ui| {
                         let targets: Vec<(String, &str)> = LIGHTING_TARGETS
                             .iter()
@@ -660,23 +734,24 @@ impl PredatorGuiApp {
                             .collect();
                         ui.select(&mut self.selected_target, &targets);
 
-                        // Live color preview chip
                         let preview_rgb = parse_color(&self.custom_hex).unwrap_or([0, 174, 199]);
-                        let preview_hex = ((preview_rgb[0] as u32) << 16)
-                            | ((preview_rgb[1] as u32) << 8)
-                            | (preview_rgb[2] as u32);
-                        ui.canvas(28, 28).paint(move |p| {
+                        ui.canvas(30, 30).paint(move |p| {
                             let (w, h) = p.size();
                             p.rounded(
                                 Rect::new(0.0, 0.0, w, h),
                                 6.0,
-                                Color::hex(preview_hex),
+                                Self::rgb_color(preview_rgb),
                             );
                         });
 
                         ui.text_input(&mut self.custom_hex)
                             .placeholder("#RRGGBB");
-                        if ui.button("Apply Color").primary().clicked() {
+                        if ui
+                            .button("Apply Color")
+                            .primary()
+                            .icon(IconName::Check)
+                            .clicked()
+                        {
                             match parse_color(&self.custom_hex) {
                                 Ok(rgb) => {
                                     let _ = self.worker.tx.send(WorkerCommand::SetZoneColor {
@@ -694,13 +769,25 @@ impl PredatorGuiApp {
 
                     ui.flow().gap(8).children(|ui| {
                         for &(name, rgb) in SWATCH_PRESETS {
-                            if ui.button(name).clicked() {
-                                self.custom_hex = rgb_to_hex(rgb);
-                                let _ = self.worker.tx.send(WorkerCommand::SetZoneColor {
-                                    target: self.selected_target.clone(),
-                                    rgb,
+                            ui.key(name, |ui| {
+                                ui.row().gap(6).children(|ui| {
+                                    ui.canvas(14, 14).paint(move |p| {
+                                        let (w, h) = p.size();
+                                        p.rounded(
+                                            Rect::new(0.0, 0.0, w, h),
+                                            7.0,
+                                            Self::rgb_color(rgb),
+                                        );
+                                    });
+                                    if ui.button(name).clicked() {
+                                        self.custom_hex = rgb_to_hex(rgb);
+                                        let _ = self.worker.tx.send(WorkerCommand::SetZoneColor {
+                                            target: self.selected_target.clone(),
+                                            rgb,
+                                        });
+                                    }
                                 });
-                            }
+                            });
                         }
                     });
                 });
@@ -798,11 +885,19 @@ impl PredatorGuiApp {
         let card = Self::card_style(ui);
 
         ui.flow().gap(8).children(|ui| {
-            ui.text("Presets:").muted();
-            if ui.button("PredatorSense → Open CPUI").clicked() {
+            ui.text("Quick Presets:").muted();
+            if ui
+                .button("PredatorSense → Open CPUI")
+                .icon(IconName::Zap)
+                .clicked()
+            {
                 self.add_preset_predator_sense();
             }
-            if ui.button("Copilot → Ctrl+Space").clicked() {
+            if ui
+                .button("Copilot → Ctrl+Space")
+                .icon(IconName::Keyboard)
+                .clicked()
+            {
                 self.add_preset_copilot();
             }
             if ui.button("CapsLock → Escape").clicked() {
@@ -822,7 +917,9 @@ impl PredatorGuiApp {
                 } else {
                     "Capture Key"
                 };
-                if ui.button(cap_label).clicked() && self.capture_rx.is_none() {
+                if ui.button(cap_label).icon(IconName::Keyboard).clicked()
+                    && self.capture_rx.is_none()
+                {
                     self.start_key_capture(waker);
                 }
             });
@@ -845,11 +942,25 @@ impl PredatorGuiApp {
                     };
                     ui.text_input(&mut self.new_target_val).placeholder(ph);
                 }
-                if ui.button("Add Remap").primary().clicked() {
+                if ui
+                    .button("Add Remap")
+                    .primary()
+                    .icon(IconName::Plus)
+                    .clicked()
+                {
                     self.add_custom_remap();
                 }
             });
         });
+
+        if self.config.remaps.is_empty() {
+            ui.container(card).children(|ui| {
+                ui.text("No key remaps configured yet.");
+                ui.text("Use a preset above or capture any key on your keyboard.")
+                    .muted();
+            });
+            return;
+        }
 
         let mut toggle_idx: Option<usize> = None;
         let mut delete_idx: Option<usize> = None;
@@ -869,7 +980,12 @@ impl PredatorGuiApp {
                                 ui.badge(rule.target.display_string());
                                 ui.text(&rule.name).muted();
                                 ui.spacer();
-                                if ui.button("Delete").danger().clicked() {
+                                if ui
+                                    .button("Delete")
+                                    .danger()
+                                    .icon(IconName::Trash)
+                                    .clicked()
+                                {
                                     delete_idx = Some(idx);
                                 }
                             });
@@ -897,7 +1013,9 @@ impl PredatorGuiApp {
             ui.row().gap(8).children(|ui| {
                 ui.text("Hook System Keyboard Shortcut");
                 if self.gnome_available {
-                    ui.badge("GNOME Settings").success();
+                    ui.badge("GNOME Settings")
+                        .icon(IconName::ShieldCheck)
+                        .success();
                 } else {
                     ui.badge("Local keymaps.json").warning();
                 }
@@ -909,7 +1027,12 @@ impl PredatorGuiApp {
                     .placeholder("Binding (e.g. <Super><Shift>p)");
                 ui.text_input(&mut self.sc_command)
                     .placeholder("Command (e.g. predator-sense --gui)");
-                if ui.button("Add & Hook").primary().clicked() {
+                if ui
+                    .button("Add & Hook")
+                    .primary()
+                    .icon(IconName::Plus)
+                    .clicked()
+                {
                     self.add_and_hook_shortcut();
                 }
             });
@@ -926,7 +1049,12 @@ impl PredatorGuiApp {
                             ui.text(&cs.name);
                             ui.text(&cs.command).muted();
                             ui.spacer();
-                            if ui.button("Remove").danger().clicked() {
+                            if ui
+                                .button("Remove")
+                                .danger()
+                                .icon(IconName::Trash)
+                                .clicked()
+                            {
                                 delete_sc = Some(idx);
                             }
                         });
@@ -952,8 +1080,9 @@ impl PredatorGuiApp {
             ))
             .muted();
             ui.text_input(&mut self.sc_filter)
+                .icon(IconName::Search)
                 .placeholder("Filter shortcuts...");
-            if ui.button("Refresh").clicked() {
+            if ui.button("Refresh").icon(IconName::Refresh).clicked() {
                 self.refresh_system_shortcuts();
             }
         });
@@ -986,7 +1115,11 @@ impl PredatorGuiApp {
         ui.row().w_fill().gap(8).children(|ui| {
             ui.text("Shortcut & Remap Conflict Scanner");
             ui.spacer();
-            if ui.button("Re-scan Conflicts").clicked() {
+            if ui
+                .button("Re-scan Conflicts")
+                .icon(IconName::Refresh)
+                .clicked()
+            {
                 self.refresh_system_shortcuts();
                 self.status_msg =
                     format!("Scan complete: {} conflict(s) found.", self.conflicts.len());
@@ -996,6 +1129,7 @@ impl PredatorGuiApp {
 
         if self.conflicts.is_empty() {
             ui.alert("No conflicts detected across your remaps and system keyboard shortcuts.")
+                .icon(IconName::ShieldCheck)
                 .success();
             return;
         }
@@ -1007,10 +1141,10 @@ impl PredatorGuiApp {
                         let msg = format!("{} — Fix: {}", c.summary, c.suggestion);
                         match c.severity {
                             ConflictSeverity::Error => {
-                                ui.alert(msg).danger();
+                                ui.alert(msg).icon(IconName::Alert).danger();
                             }
                             ConflictSeverity::Warning => {
-                                ui.alert(msg).warning();
+                                ui.alert(msg).icon(IconName::Alert).warning();
                             }
                         }
                     });
@@ -1027,7 +1161,9 @@ impl PredatorGuiApp {
                 .muted();
             ui.row().gap(8).children(|ui| {
                 if self.daemon_running {
-                    ui.badge("Service Running").success();
+                    ui.badge("Service Running")
+                        .icon(IconName::Check)
+                        .success();
                 } else {
                     ui.badge("Service Stopped").warning();
                 }
@@ -1039,7 +1175,7 @@ impl PredatorGuiApp {
                 ui.text("PredatorSense Key Action:");
                 ui.text_input(&mut self.config.predator_sense_command)
                     .placeholder("predator-sense --gui");
-                if ui.button("Save Command").clicked() {
+                if ui.button("Save Command").icon(IconName::Check).clicked() {
                     self.save_keymaps();
                     self.status_msg = "Saved PredatorSense launch command.".to_string();
                     self.status_is_err = false;
@@ -1047,7 +1183,12 @@ impl PredatorGuiApp {
             });
 
             ui.row().gap(8).children(|ui| {
-                if ui.button("Start Detached Service").primary().clicked() {
+                if ui
+                    .button("Start Detached Service")
+                    .primary()
+                    .icon(IconName::Play)
+                    .clicked()
+                {
                     let exe = std::env::current_exe()
                         .unwrap_or_else(|_| PathBuf::from("predator-sense"));
                     match Command::new(exe)
@@ -1071,7 +1212,12 @@ impl PredatorGuiApp {
                         }
                     }
                 }
-                if ui.button("Stop Service").danger().clicked() {
+                if ui
+                    .button("Stop Service")
+                    .danger()
+                    .icon(IconName::Trash)
+                    .clicked()
+                {
                     let _ = Command::new("pkill")
                         .args(["-f", "predator-sense.*--daemon"])
                         .status();
@@ -1079,7 +1225,7 @@ impl PredatorGuiApp {
                     self.status_msg = "Stopped predator-sense --daemon service.".to_string();
                     self.status_is_err = false;
                 }
-                if ui.button("Refresh Status").clicked() {
+                if ui.button("Refresh").icon(IconName::Refresh).clicked() {
                     self.daemon_running = is_daemon_running();
                 }
             });
@@ -1098,65 +1244,104 @@ impl App for PredatorGuiApp {
             // Left Sidebar
             ui.container(
                 Style::column()
-                    .w(220)
+                    .w(232)
                     .h_fill()
-                    .p(14)
+                    .p(16)
                     .gap(6)
                     .bg(theme.surface)
                     .border(1.0, theme.border),
             )
             .children(|ui| {
                 ui.row().gap(8).p(6).children(|ui| {
+                    ui.icon(IconName::Zap);
                     ui.heading("PredatorSense");
                     if self.demo {
                         ui.badge("DEMO").warning();
                     }
                 });
-                ui.text("PH16-72 · CPUI").muted();
+                ui.text("PH16-72 · Control Center").muted();
 
                 ui.sidebar_label("SYSTEM");
-                ui.sidebar_item(&mut self.tab, GuiTab::Dashboard, "Thermals & Fans");
-                ui.sidebar_item(&mut self.tab, GuiTab::Lighting, "Pulsar RGB");
-                ui.sidebar_item(&mut self.tab, GuiTab::Hardware, "Hardware Toggles");
+                ui.sidebar_item(&mut self.tab, GuiTab::Dashboard, "Thermals & Fans")
+                    .icon(IconName::Cpu);
+                ui.sidebar_item(&mut self.tab, GuiTab::Lighting, "Pulsar RGB")
+                    .icon(IconName::Palette);
+                ui.sidebar_item(&mut self.tab, GuiTab::Hardware, "Hardware Toggles")
+                    .icon(IconName::Settings);
 
                 ui.sidebar_label("KEYMAPPER");
                 ui.sidebar_item(&mut self.tab, GuiTab::Remaps, "Key Remaps")
+                    .icon(IconName::Keyboard)
                     .badge(format!("{}", self.config.remaps.len()));
-                ui.sidebar_item(&mut self.tab, GuiTab::Shortcuts, "System Shortcuts");
+                ui.sidebar_item(&mut self.tab, GuiTab::Shortcuts, "System Shortcuts")
+                    .icon(IconName::Zap);
                 if self.conflicts.is_empty() {
-                    ui.sidebar_item(&mut self.tab, GuiTab::Conflicts, "Conflicts");
+                    ui.sidebar_item(&mut self.tab, GuiTab::Conflicts, "Conflicts")
+                        .icon(IconName::ShieldCheck);
                 } else {
                     ui.sidebar_item(&mut self.tab, GuiTab::Conflicts, "Conflicts")
+                        .icon(IconName::Alert)
                         .badge(format!("{}", self.conflicts.len()));
                 }
-                ui.sidebar_item(&mut self.tab, GuiTab::Service, "Background Service");
+                ui.sidebar_item(&mut self.tab, GuiTab::Service, "Background Service")
+                    .icon(IconName::Server);
 
                 ui.spacer();
                 if self.daemon_running {
-                    ui.badge("Service: ON").success();
+                    ui.badge("Service: ON")
+                        .icon(IconName::Check)
+                        .success();
                 } else {
                     ui.badge("Service: OFF").warning();
                 }
             });
 
             // Main Workspace
-            ui.column().w_fill().h_fill().p(20).gap(14).children(|ui| {
-                let title = match self.tab {
-                    GuiTab::Dashboard => "Thermals & Cooling",
-                    GuiTab::Lighting => "Pulsar RGB Lighting",
-                    GuiTab::Hardware => "Hardware Toggles",
-                    GuiTab::Remaps => "Key & Chord Remapper",
-                    GuiTab::Shortcuts => "System Keyboard Shortcuts",
-                    GuiTab::Conflicts => "Conflict Scanner",
-                    GuiTab::Service => "Background Remapper Service",
+            ui.column().w_fill().h_fill().p(24).gap(16).children(|ui| {
+                let (title, subtitle) = match self.tab {
+                    GuiTab::Dashboard => (
+                        "Thermals & Cooling",
+                        "Live sensor telemetry, ACPI power profiles, and fan curves",
+                    ),
+                    GuiTab::Lighting => (
+                        "Pulsar RGB Studio",
+                        "Per-zone colors, chassis schematic, and hardware animations",
+                    ),
+                    GuiTab::Hardware => (
+                        "Hardware Toggles",
+                        "Battery charge limit, panel overdrive, and firmware switches",
+                    ),
+                    GuiTab::Remaps => (
+                        "Key & Chord Remapper",
+                        "PredatorSense key, Copilot chord, and custom keybindings",
+                    ),
+                    GuiTab::Shortcuts => (
+                        "System Keyboard Shortcuts",
+                        "Hooks directly into GNOME keyboard shortcuts without conflicts",
+                    ),
+                    GuiTab::Conflicts => (
+                        "Conflict Scanner",
+                        "Detects duplicate remaps, chained rules, and system shortcut collisions",
+                    ),
+                    GuiTab::Service => (
+                        "Background Service",
+                        "Detached evdev + uinput daemon independent of this window",
+                    ),
                 };
+
                 ui.row().w_fill().gap(10).children(|ui| {
-                    ui.heading(title);
+                    ui.column().gap(2).children(|ui| {
+                        ui.heading(title);
+                        ui.text(subtitle).muted();
+                    });
                     ui.spacer();
                     if self.conflicts.is_empty() {
-                        ui.badge("0 Conflicts").success();
+                        ui.badge("0 Conflicts")
+                            .icon(IconName::ShieldCheck)
+                            .success();
                     } else {
                         ui.badge(format!("{} Conflict(s)", self.conflicts.len()))
+                            .icon(IconName::Alert)
                             .danger();
                     }
                 });
@@ -1172,7 +1357,7 @@ impl App for PredatorGuiApp {
                 }
 
                 if self.status_is_err {
-                    ui.alert(&self.status_msg).danger();
+                    ui.alert(&self.status_msg).icon(IconName::Alert).danger();
                 } else {
                     ui.text(&self.status_msg).muted();
                 }
@@ -1186,15 +1371,16 @@ pub fn run_gui(
     config_path: Option<PathBuf>,
     keymaps_path: PathBuf,
 ) -> Result<(), String> {
-    let predator_theme = Theme::dark()
+    let mut predator_theme = Theme::dark()
         .with_base_color(BaseColor::Zinc)
         .with_accent(Color::hex(0x00AEC7))
         .with_radius(8.0);
+    predator_theme.motion = 0.14;
 
     let options = Options::new("PredatorSense")
         .theme(predator_theme)
-        .size(1040, 700)
-        .min_size(820, 560)
+        .size(1060, 720)
+        .min_size(840, 580)
         .centered();
     cpui::run(options, PredatorGuiApp::new(demo, config_path, keymaps_path))
         .map_err(|e| format!("Failed launching CPUI GUI: {e:?}"))
