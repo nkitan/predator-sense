@@ -118,6 +118,7 @@ predator-sense/
 ├── scripts/
 │   ├── install.sh             # One-step installer (deps, DKMS, udev, binary, systemd units)
 │   ├── install-module.sh      # DKMS + udev installer
+│   ├── bump-version.sh        # Automatic patch/minor/major version bumper (+ pre-commit hook)
 │   ├── predator-sense.service # Systemd oneshot unit for `predator-sense --restore`
 │   └── predator-remap.service # Systemd service unit for `predator-sense --daemon`
 ├── docs/               # ARCHITECTURE.md, PREDATOR_SENSE_USB_LIGHTING_SPEC.md
@@ -133,6 +134,7 @@ cargo clippy --all-targets -- -D warnings
 cargo run -- --demo        # safe TUI preview on simulated hardware (no writes)
 cargo run -- --gui --demo  # safe CPUI GUI preview on simulated hardware
 make -C kernel             # kernel module build check
+bash scripts/bump-version.sh --install-hooks  # auto-bump version on commit if not already bumped
 ```
 
 ## Documentation

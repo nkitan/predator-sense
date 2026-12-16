@@ -25,6 +25,7 @@ kernel/
 scripts/
 ├── install.sh             # One-step installer (deps, DKMS, udev, atomic binary install, systemd units)
 ├── install-module.sh      # DKMS build/install + unified udev rules for HID, EC lighting, acer-wmi, and uinput
+├── bump-version.sh        # Idempotent version bumper for Cargo.toml/Cargo.lock (with `--install-hooks`)
 ├── predator-sense.service # Optional systemd oneshot unit running `predator-sense --restore` on boot
 └── predator-remap.service # Optional systemd daemon unit running `predator-sense --daemon` on boot
 ```
