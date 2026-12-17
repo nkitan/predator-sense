@@ -47,8 +47,9 @@ scripts/
 1. Every lighting, thermal profile, fan speed, and hardware toggle update (excluding one-shot `battery_calibration`) persists to `~/.config/predator-lights/settings.json` atomically via write-then-rename.
 2. `predator-sense --save` snapshots live thermal profile, fan speeds, and hardware toggles into `settings.json`, and `--config <PATH>` (or `PREDATOR_SENSE_CONFIG`) overrides the config file path.
 3. When `predator-sense --restore` runs at boot as `root` via `systemd`, it resolves the config path in order: `--config` / `PREDATOR_SENSE_CONFIG` → `SUDO_USER` home → `/root/.config/predator-lights/settings.json` → `/etc/predator-sense/settings.json` → newest `/home/*/.config/predator-lights/settings.json`. Restore is read-only on `settings.json` and applies thermal profile before fan speeds so profile transitions do not reset custom fan curves.
-4. Enable automatic boot restore:
+4. Create an initial config if none exists yet, then enable automatic boot restore:
    ```bash
+   predator-sense --save
    sudo cp scripts/predator-sense.service /etc/systemd/system/
    sudo systemctl enable --now predator-sense.service
    ```

@@ -402,6 +402,13 @@ fn run() -> Result<(), String> {
     }
 
     if cli.restore {
+        if !config_path.exists() {
+            println!(
+                "[*] No saved settings found at {}; skipping restore (run `predator-sense --save` to create one).",
+                config_path.display()
+            );
+            return Ok(());
+        }
         let state = AppState::load(&config_path);
         let mut rep = sense.restore_saved(&state);
         let lighting = LightingController::with_config_path(config_path.clone(), false);

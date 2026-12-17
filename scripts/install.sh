@@ -64,6 +64,24 @@ if [ -d /etc/systemd/system ]; then
     fi
 fi
 
+# Ensure an initial settings.json exists before the user enables predator-sense.service
+TARGET_USER="${SUDO_USER:-${USER:-$(id -un)}}"
+TARGET_HOME="$(getent passwd "$TARGET_USER" 2>/dev/null | cut -d: -f6 || echo "$HOME")"
+if [ "$EUID" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+    TARGET_CONFIG="$TARGET_HOME/.config/predator-lights/settings.json"
+else
+    TARGET_CONFIG="${XDG_CONFIG_HOME:-$TARGET_HOME/.config}/predator-lights/settings.json"
+fi
+
+if [ ! -f "$TARGET_CONFIG" ] && [ ! -f /etc/predator-sense/settings.json ]; then
+    echo "[*] Creating initial config at $TARGET_CONFIG..."
+    if [ "$EUID" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+        sudo -u "$SUDO_USER" /usr/local/bin/predator-sense --save || true
+    else
+        /usr/local/bin/predator-sense --save || true
+    fi
+fi
+
 echo
 echo "[+] Installation complete!"
 echo "    Launch TUI:     predator-sense"
