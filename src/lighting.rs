@@ -1,6 +1,6 @@
-use crate::config::{AppState, Rgb};
+use crate::config::{AppState, parse_color, Rgb};
 use hidapi::{HidApi, HidDevice};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -240,6 +240,133 @@ impl LightingController {
                 e
             )
         })
+    }
+
+    // ------------------------------------------------------------------
+    // EC sysfs read-back (used to capture live colours for `--save`)
+    // The kernel module exposes readable `lightbar`, `lightbar_mode` and
+    // `base_logo` attributes, so we can snapshot the actual EC colours
+    // instead of relying only on the last-persisted values.
+    // ------------------------------------------------------------------
+
+    /// Read live Rear Lightbar colours from sysfs.
+    /// Sysfs show format: `<brightness> <rrggbb> x7`
+    fn read_lightbar_sysfs(&self) -> Option<([Rgb; 7], u8)> {
+        let txt = fs::read_to_string(self.lightbar_path()).ok()?;
+        let parts: Vec<&str> = txt.split_whitespace().collect();
+        let start = if parts.len() >= 8 { 1 } else if parts.len() == 7 { 0 } else { return None };
+        if parts.len() < start + 7 {
+            return None;
+        }
+        let mut zones = [[0u8; 3]; 7];
+        for i in 0..7 {
+            zones[i] = parse_color(parts[start + i]).ok()?;
+        }
+        let brightness = if start == 1 {
+            parts[0].parse::<u8>().ok().unwrap_or(10).min(10)
+        } else {
+            self.state.device_brightness("lightbar")
+        };
+        Some((zones, brightness))
+    }
+
+    /// Read live Rear Lightbar mode/speed/brightness from sysfs.
+    /// Sysfs show format: `<mode_id> <speed> <brightness>`
+    fn read_lightbar_mode_sysfs(&self) -> Option<(u8, u8, u8)> {
+        let txt = fs::read_to_string(self.lightbar_mode_path()).ok()?;
+        let parts: Vec<&str> = txt.split_whitespace().collect();
+        if parts.len() < 3 {
+            return None;
+        }
+        let mode = parts[0].parse::<u8>().ok()?;
+        let speed = parts[1].parse::<u8>().ok()?;
+        let brightness = parts[2].parse::<u8>().ok()?.min(10);
+        Some((mode, speed, brightness))
+    }
+
+    /// Read live Base Logo colour from sysfs.
+    /// Sysfs show format: `<brightness> <rrggbb>`
+    fn read_base_logo_sysfs(&self) -> Option<(Rgb, u8)> {
+        let txt = fs::read_to_string(self.base_logo_path()).ok()?;
+        let parts: Vec<&str> = txt.split_whitespace().collect();
+        if parts.len() < 2 {
+            return None;
+        }
+        let start = if parts.len() >= 2 { 1 } else { 0 };
+        if parts.len() < start + 1 {
+            return None;
+        }
+        let rgb = parse_color(parts[start]).ok()?;
+        let brightness = if start == 1 {
+            parts[0].parse::<u8>().ok().unwrap_or(10).min(10)
+        } else {
+            self.state.device_brightness("base_logo")
+        };
+        Some((rgb, brightness))
+    }
+
+    /// Map a EC lightbar mode id back to its name.
+    fn ec_lightbar_mode_name(mode_id: u8) -> &'static str {
+        EC_LIGHTBAR_MODES
+            .iter()
+            .find(|(_, v)| *v == mode_id)
+            .map(|(k, _)| *k)
+            .unwrap_or("static")
+    }
+
+    /// Snapshot the current lighting/colour state into an `AppState` so that
+    /// `predator-sense --save` persists every colour needed to restore the
+    /// chassis lighting on boot.
+    ///
+    /// EC lightbar & base logo are read back live from sysfs (readable
+    /// attributes). HID devices (keyboard, cover logo, MagKey) are write-only,
+    /// so their last-persisted colours are used. Modes, speeds and brightness
+    /// come from the persisted state.
+    pub fn capture_lighting_state(&self) -> AppState {
+        // HID devices are write-only: use the last-persisted colours.
+        // EC lightbar & base logo: prefer live read-back from sysfs, falling
+        // back to the persisted values when the module is not loaded.
+        let mut lightbar_zones = self.state.lightbar_zones;
+        let mut lightbar_brightness = self.state.lightbar_brightness;
+        let mut lightbar_mode = self.state.lightbar_mode.clone();
+
+        if let Some((zones, brightness)) = self.read_lightbar_sysfs() {
+            lightbar_zones = zones;
+            lightbar_brightness = Some(brightness);
+        }
+        if let Some((mode_id, _speed, brightness)) = self.read_lightbar_mode_sysfs() {
+            lightbar_mode = Self::ec_lightbar_mode_name(mode_id).to_string();
+            lightbar_brightness = Some(brightness);
+        }
+
+        let (base_logo_rgb, base_logo_brightness) =
+            if let Some((rgb, brightness)) = self.read_base_logo_sysfs() {
+                (rgb, Some(brightness))
+            } else {
+                (self.state.base_logo_rgb, self.state.base_logo_brightness)
+            };
+
+        AppState {
+            brightness: self.state.brightness,
+            keyboard_brightness: self.state.keyboard_brightness,
+            lightbar_brightness,
+            cover_logo_brightness: self.state.cover_logo_brightness,
+            base_logo_brightness,
+            kb_rgb: self.state.kb_rgb,
+            kb_zones: self.state.kb_zones,
+            mag_rgb: self.state.mag_rgb,
+            mag_wasd: self.state.mag_wasd,
+            cover_logo_zones: self.state.cover_logo_zones,
+            lightbar_zones,
+            base_logo_rgb,
+            anim_speed: self.state.anim_speed,
+            kb_mode: self.state.kb_mode.clone(),
+            lightbar_mode,
+            cover_logo_mode: self.state.cover_logo_mode.clone(),
+            thermal_profile: None,
+            fan_speed: None,
+            toggles: BTreeMap::new(),
+        }
     }
 
     fn write_lightbar_7zones_hw(&self, zones: [Rgb; 7], active_b: u8) -> Result<(), String> {
@@ -951,6 +1078,98 @@ mod tests {
             "6 112233"
         );
         assert_eq!(fs::read_to_string(&state_path).unwrap(), before_json);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_read_ec_sysfs_lightbar_and_base_logo() {
+        let dir = std::env::temp_dir().join("predator_rust_test_ec_read");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("lightbar"),
+            "7 ff0080 00aec7 ff0000 00ff00 0000ff ff00ff 00ffff\n",
+        )
+        .unwrap();
+        fs::write(dir.join("lightbar_mode"), "1 5 7\n").unwrap();
+        fs::write(dir.join("base_logo"), "5 00aec7\n").unwrap();
+        let state_path = dir.join("settings.json");
+
+        let ctl = LightingController::with_paths(state_path, dir.clone(), false);
+
+        let (zones, brightness) = ctl.read_lightbar_sysfs().unwrap();
+        assert_eq!(brightness, 7);
+        assert_eq!(zones[0], [0xff, 0x00, 0x80]);
+        assert_eq!(zones[1], [0x00, 0xae, 0xc7]);
+        assert_eq!(zones[6], [0x00, 0xff, 0xff]);
+
+        let (mode_id, speed, mode_brightness) = ctl.read_lightbar_mode_sysfs().unwrap();
+        assert_eq!(mode_id, 1);
+        assert_eq!(speed, 5);
+        assert_eq!(mode_brightness, 7);
+        assert_eq!(LightingController::ec_lightbar_mode_name(mode_id), "breathing");
+
+        let (rgb, bl_brightness) = ctl.read_base_logo_sysfs().unwrap();
+        assert_eq!(rgb, [0x00, 0xae, 0xc7]);
+        assert_eq!(bl_brightness, 5);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_capture_lighting_state_reads_live_ec_colours() {
+        let dir = std::env::temp_dir().join("predator_rust_test_capture");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("lightbar"), "3 ff0000 00ff00 0000ff ffffff 000000 ff00ff 00ffff\n").unwrap();
+        fs::write(dir.join("base_logo"), "6 00aec7\n").unwrap();
+        let state_path = dir.join("settings.json");
+
+        // Persisted state carries the HID colours (write-only in hardware).
+        let state = AppState {
+            kb_rgb: [0x11, 0x22, 0x33],
+            kb_zones: Some([[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12]]),
+            mag_rgb: [0x44, 0x55, 0x66],
+            mag_wasd: Some([[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]]),
+            cover_logo_zones: [[0xAA, 0, 0], [0, 0xAA, 0], [0, 0, 0xAA]],
+            kb_mode: "wave".to_string(),
+            lightbar_mode: "static".to_string(),
+            cover_logo_mode: "static".to_string(),
+            anim_speed: 7,
+            brightness: 8,
+            ..Default::default()
+        };
+        state.save(&state_path).unwrap();
+
+        let ctl = LightingController::with_paths(state_path.clone(), dir.clone(), false);
+        let cap = ctl.capture_lighting_state();
+
+        // EC colours come from live sysfs read-back, not the persisted defaults.
+        assert_eq!(cap.lightbar_zones[0], [0xff, 0x00, 0x00]);
+        assert_eq!(cap.lightbar_zones[3], [0xff, 0xff, 0xff]);
+        assert_eq!(cap.lightbar_zones[6], [0x00, 0xff, 0xff]);
+        assert_eq!(cap.lightbar_brightness, Some(3));
+        assert_eq!(cap.base_logo_rgb, [0x00, 0xae, 0xc7]);
+        assert_eq!(cap.base_logo_brightness, Some(6));
+
+        // HID colours come from the persisted state.
+        assert_eq!(cap.kb_rgb, [0x11, 0x22, 0x33]);
+        assert_eq!(cap.kb_zones, Some([[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12]]));
+        assert_eq!(cap.mag_rgb, [0x44, 0x55, 0x66]);
+        assert_eq!(
+            cap.mag_wasd,
+            Some([[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]])
+        );
+        assert_eq!(
+            cap.cover_logo_zones,
+            [[0xAA, 0, 0], [0, 0xAA, 0], [0, 0, 0xAA]]
+        );
+
+        // Modes / speed / master brightness carried over.
+        assert_eq!(cap.kb_mode, "wave");
+        assert_eq!(cap.anim_speed, 7);
+        assert_eq!(cap.brightness, 8);
 
         let _ = fs::remove_dir_all(&dir);
     }

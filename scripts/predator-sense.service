@@ -1,10 +1,18 @@
 [Unit]
 Description=Restore Acer Predator Helios 16 (PH16-72) Settings & Lighting State
-After=multi-user.target systemd-modules-load.service systemd-udev-settle.service
-Wants=systemd-udev-settle.service
+After=multi-user.target systemd-modules-load.service systemd-udev-trigger.service systemd-udev-settle.service
+Wants=systemd-udev-trigger.service systemd-udev-settle.service
+# The EC lighting sysfs and HID hidraw nodes are hot-plugged by udev; on modern
+# systemd `systemd-udev-settle` is a deprecated no-op, so poll explicitly with a
+# bounded timeout. This makes the oneshot restore actually apply colours at boot
+# instead of running before the hardware is ready.
 
 [Service]
 Type=oneshot
+# Wait up to ~10s for the predator_lighting EC sysfs to appear so the restore
+# writes land on a ready device. If the module never loads, exit 0 anyway so a
+# missing chassis never blocks boot; --restore reports any partial failures.
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 100); do [ -f /sys/devices/platform/predator-lighting/lightbar ] && exit 0; sleep 0.1; done; exit 0'
 ExecStart=/usr/local/bin/predator-sense --restore
 RemainAfterExit=yes
 

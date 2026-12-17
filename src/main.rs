@@ -470,6 +470,27 @@ fn run() -> Result<(), String> {
     if cli.save {
         AppState::update_file(&config_path, |s| {
             sense.capture_into_state(s);
+            // Persist every colour needed to restore the chassis lighting on boot.
+            // EC lightbar & base logo are read back live from sysfs; HID devices
+            // (keyboard, cover logo, MagKey) use their last-persisted colours.
+            let lighting = LightingController::with_config_path(config_path.clone(), false);
+            let cap = lighting.capture_lighting_state();
+            s.kb_rgb = cap.kb_rgb;
+            s.kb_zones = cap.kb_zones;
+            s.kb_mode = cap.kb_mode;
+            s.anim_speed = cap.anim_speed;
+            s.mag_rgb = cap.mag_rgb;
+            s.mag_wasd = cap.mag_wasd;
+            s.lightbar_zones = cap.lightbar_zones;
+            s.lightbar_mode = cap.lightbar_mode;
+            s.lightbar_brightness = cap.lightbar_brightness;
+            s.cover_logo_zones = cap.cover_logo_zones;
+            s.cover_logo_mode = cap.cover_logo_mode;
+            s.cover_logo_brightness = cap.cover_logo_brightness;
+            s.base_logo_rgb = cap.base_logo_rgb;
+            s.base_logo_brightness = cap.base_logo_brightness;
+            s.brightness = cap.brightness;
+            s.keyboard_brightness = cap.keyboard_brightness;
         })?;
         println!(
             "[+] Saved current system & lighting settings to {}.",
